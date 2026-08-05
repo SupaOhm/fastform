@@ -35,6 +35,11 @@ def verify(cookie_header: str) -> tuple[bool, str | None]:
 
     Signed-out sessions get redirected to accounts.google.com, which is a
     structural signal and does not depend on the account's UI language.
+
+    Limitation: any HTTP 200 response is treated as signed in. A captcha or
+    "unusual traffic" interstitial served with status 200 would be
+    misread as an authenticated session -- this function does not attempt
+    to detect that case.
     """
     conn = http.client.HTTPSConnection("docs.google.com", timeout=15)
     try:
