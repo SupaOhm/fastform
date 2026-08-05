@@ -50,13 +50,32 @@ payload cannot be compiled. This forces a slower path (poll GET until it renders
 then arm, then POST — roughly two extra round trips) and no part of the design
 can avoid it. Acknowledged, not solved.
 
-### No browser in the hot path
+### No browser in the hot path, but cookies must be read live
 
-Authentication needs cookies, not a browser. Cookies are extracted from Chrome
-once, offline; the fire path is one stdlib HTTPS POST with a Cookie header. This
-removes the largest dependency and eliminates a hard failure mode:
-`launch_persistent_context` fails outright if Chrome is already running on the
-target profile, which it will be on the day.
+Authentication needs cookies, not a browser. The fire path is one stdlib HTTPS
+POST with a Cookie header. This removes the largest dependency and eliminates a
+hard failure mode: `launch_persistent_context` fails outright if Chrome is
+already running on the target profile, which it will be on the day.
+
+**Cookies cannot be captured once and reused.** This was measured, not assumed:
+a Cookie header copied from DevTools authenticated for about seven minutes and
+was dead across all of Google within twenty. Chrome continuously rotates
+`__Secure-1PSIDTS` — in the profile under test it had been refreshed four
+minutes earlier, while `__Secure-1PSID` was thirty-five hours old — and once it
+rotates, the captured value stops working. The browser session stays perfectly
+healthy; only the snapshot dies.
+
+So the tool reads Chrome's cookie store at run time rather than replaying a
+saved header. On macOS that is: the encryption secret from the login Keychain
+(`security find-generic-password -s "Chrome Safe Storage"`), a key derived with
+PBKDF2-HMAC-SHA1 over `saltysalt` at 1003 iterations, and AES-128-CBC over each
+`v10`-prefixed value with a sixteen-space IV. Verified end to end with zero
+Python dependencies, using an `openssl enc` subprocess for the cipher.
+
+Two consequences worth stating plainly. A boot-time cookie check hours before
+the event proves nothing about the cookie that will exist at fire time. And
+profile choice is a real decision, not a detail — the machine under test had two
+signed-in Chrome profiles on different Google accounts.
 
 ### Connection warm-up is the largest deterministic win
 
@@ -68,12 +87,30 @@ a fresh handshake when a send raises.
 
 ### Classify by structure, not by string
 
-Google renders these pages in the account's UI language. Matching on
-"Your response has been recorded" is fragile. Primary signals are structural:
-did the response re-render a form (`FB_PUBLIC_LOAD_DATA_` present again →
-rejected), did it land on the confirmation route, does a follow-up GET show the
-already-responded state. Locale strings are a secondary signal, kept in a config
-file populated during calibration.
+Google renders these pages in the account's UI language, so string markers are
+fragile. The structural signals below were measured against real responses, and
+they replace an earlier guess that was wrong in a dangerous direction:
+
+| Signal | Meaning |
+|---|---|
+| `data-sign-in-to-continue="true"` | Signed out. Google serves this as HTTP 200 with the full form, never a redirect. |
+| Response still contains `<form action="…formResponse"` | The form came back for another attempt — not recorded. |
+| No form element in the response | A terminal page: recorded, closed, or already responded. |
+| HTTP 400 | Rejected. A bad payload does not come back 200. |
+
+**`FB_PUBLIC_LOAD_DATA_` is useless as a success signal** — it is present on the
+confirmation page *and* on the rejection page. An earlier version of this design
+treated its reappearance as proof of rejection, and that heuristic reported
+`REJECTED` on a submission that had in fact been recorded. Treating a success as
+a failure is the worst error this system can make, because it invites a retry.
+
+Also disproven: the `freebirdFormviewerViewResponseConfirm*` class names do not
+appear in current Forms markup at all. Any marker set should be re-derived from
+captured fixtures rather than inherited.
+
+One useful accident: "Your response has been recorded." renders in English even
+when the account's Forms UI is Thai. Usable as a secondary check, but the
+form-element test is stronger and assumes no language.
 
 ### The browser is a free parallel fallback
 

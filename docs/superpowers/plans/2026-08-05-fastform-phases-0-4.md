@@ -586,14 +586,23 @@ git commit -m "Add test forms F3-F4 and page fixtures"
 - Consumes: fixtures from Tasks 1 and 4.
 - Produces:
   - `Question` dataclass: `entry_id: str`, `text: str`, `type: int`, `required: bool`, `options: list[str]`
-  - `FormSpec` dataclass: `form_id: str`, `action_path: str`, `page_count: int`, `questions: list[Question]`; properties `page_history: str`, `blockers: list[Question]`
+  - `FormSpec` dataclass: `form_id: str`, `action_path: str`, `page_count: int`, `questions: list[Question]`, `hidden: dict[str, str]`; properties `page_history: str`, `blockers: list[Question]`
+  - `requires_sign_in(html: bytes) -> bool`
+  - `signed_in_email(html: bytes) -> str | None`
+  - `hidden_inputs(html: bytes) -> dict[str, str]`
   - `parse(html: bytes, url: str) -> FormSpec`
   - `form_id_from_url(url: str) -> str`
   - `NotParseable` exception
   - `BLOCKER_TYPES: frozenset[int]` and `CHOICE_TYPES: frozenset[int]` — Task 6 imports both by name
   - `TYPE_SHORT_ANSWER`, `TYPE_PARAGRAPH`, `TYPE_MULTIPLE_CHOICE`, `TYPE_DROPDOWN`, `TYPE_CHECKBOXES`, `TYPE_LINEAR_SCALE`, `TYPE_GRID`, `TYPE_SECTION`, `TYPE_DATE`, `TYPE_TIME`, `TYPE_FILE_UPLOAD`
 
-**Important:** the index positions inside `FB_PUBLIC_LOAD_DATA_` below are my best understanding, not verified fact. Step 1 makes you check them against your own fixture before writing code. If they differ, adjust the constants — the tests assert on question text and entry IDs you control, so they will tell you when you have it right.
+**The index positions inside `FB_PUBLIC_LOAD_DATA_` are verified** against the real F1 fixture: `item[1]` = title, `item[3]` = type, `item[4][0][0]` = entry id, `item[4][0][1]` = options, `item[4][0][2]` = required. Step 1 re-confirms them against your own capture.
+
+**Three facts established empirically during the E1 gate, which this task must encode:**
+
+1. **A signed-out page still contains the full question structure.** Google Forms does not redirect for a sign-in-required form — it returns HTTP 200 with `FB_PUBLIC_LOAD_DATA_` intact and the inputs disabled. So parsing succeeding proves nothing about being authenticated, and `requires_sign_in()` exists to catch that before a wasted POST.
+2. **The signals are HTML attributes, not text.** `data-sign-in-to-continue="true"` appears only when signed out; `data-user-email-address="…"` carries the account identity when signed in and is empty otherwise. Attributes are locale-independent, which matters — the account under test renders in Thai.
+3. **The POST needs `token` and `tag`, which live in hidden inputs** and change on every page load. Their values are **HTML-escaped in the page** and must be unescaped, or the POST returns 400 despite having the right field names.
 
 - [ ] **Step 1: Inspect the real structure first**
 
@@ -678,6 +687,48 @@ class TestParseF1(unittest.TestCase):
     def test_no_blockers(self):
         self.assertEqual(self.spec.blockers, [])
 
+    def test_hidden_inputs_carry_token_and_tag(self):
+        self.assertIn("token", self.spec.hidden)
+        self.assertIn("tag", self.spec.hidden)
+        self.assertTrue(self.spec.hidden["token"])
+
+    def test_hidden_values_are_html_unescaped(self):
+        # partialResponse holds JSON, so it contains quotes that the page
+        # escapes as &quot;. Leaving them escaped 400s the POST.
+        self.assertNotIn("&quot;", self.spec.hidden.get("partialResponse", ""))
+
+
+class TestSignInDetection(unittest.TestCase):
+    """Google Forms returns 200 for a signed-out sign-in-required form, with the
+    question structure fully present. Only an attribute distinguishes the two."""
+
+    SIGNED_OUT = b'<div data-sign-in-to-continue="true" data-user-email-address=""></div>'
+    SIGNED_IN = b'<div data-user-email-address="someone@example.com"></div>'
+
+    def test_detects_signed_out(self):
+        self.assertTrue(parse.requires_sign_in(self.SIGNED_OUT))
+
+    def test_detects_signed_in(self):
+        self.assertFalse(parse.requires_sign_in(self.SIGNED_IN))
+
+    def test_extracts_email_when_signed_in(self):
+        self.assertEqual(
+            parse.signed_in_email(self.SIGNED_IN), "someone@example.com"
+        )
+
+    def test_no_email_when_signed_out(self):
+        self.assertIsNone(parse.signed_in_email(self.SIGNED_OUT))
+
+
+class TestHiddenInputs(unittest.TestCase):
+    def test_unescapes_values(self):
+        html = b'<input type="hidden" name="x" value="a&quot;b&amp;c">'
+        self.assertEqual(parse.hidden_inputs(html), {"x": 'a"b&c'})
+
+    def test_ignores_non_hidden_inputs(self):
+        html = b'<input type="text" name="visible" value="v">'
+        self.assertEqual(parse.hidden_inputs(html), {})
+
 
 class TestParseF3(unittest.TestCase):
     @classmethod
@@ -740,6 +791,7 @@ A closed form does not include that blob, which is why NotParseable exists and
 why the caller has to treat it as a distinct state rather than an error.
 """
 
+import html as html_mod
 import json
 import re
 from dataclasses import dataclass, field
@@ -766,6 +818,12 @@ _LOAD_DATA_RE = re.compile(
     rb"FB_PUBLIC_LOAD_DATA_\s*=\s*(\[.*?\]);\s*</script>", re.S
 )
 _FORM_ID_RE = re.compile(r"/forms/d/e/([^/]+)/")
+_HIDDEN_RE = re.compile(
+    rb'<input[^>]+type="hidden"[^>]+name="([^"]+)"[^>]+value="([^"]*)"'
+)
+#: Present only when the viewer is signed out of a sign-in-required form.
+_SIGN_IN_RE = re.compile(rb'data-sign-in-to-continue="true"')
+_VIEWER_EMAIL_RE = re.compile(rb'data-user-email-address="([^"]*)"')
 
 
 class NotParseable(Exception):
@@ -787,6 +845,10 @@ class FormSpec:
     action_path: str
     page_count: int
     questions: list[Question]
+    #: Hidden inputs from the page, already HTML-unescaped. Carries `token` and
+    #: `tag`, both of which the POST is rejected without, and both of which
+    #: change on every page load.
+    hidden: dict[str, str] = field(default_factory=dict)
 
     @property
     def page_history(self) -> str:
@@ -810,6 +872,43 @@ def extract_load_data(html: bytes) -> list:
     if not match:
         raise NotParseable("FB_PUBLIC_LOAD_DATA_ not found")
     return json.loads(match.group(1))
+
+
+def requires_sign_in(html: bytes) -> bool:
+    """True when this page is a sign-in-required form viewed while signed out.
+
+    Google Forms does not redirect in this case — it serves HTTP 200 with the
+    whole question structure present and the inputs disabled. Parsing therefore
+    succeeds on a signed-out page, so this check is the only thing standing
+    between a dead cookie and a wasted POST.
+    """
+    return bool(_SIGN_IN_RE.search(html))
+
+
+def signed_in_email(html: bytes) -> str | None:
+    """The viewing account's address, or None when signed out.
+
+    This is an HTML attribute Google populates from the session, so it is a far
+    stronger signal than pattern-matching the body for anything email-shaped.
+    """
+    match = _VIEWER_EMAIL_RE.search(html)
+    if not match:
+        return None
+    value = match.group(1).decode("utf-8", "replace")
+    return value or None
+
+
+def hidden_inputs(html: bytes) -> dict[str, str]:
+    """Every hidden form input, HTML-unescaped.
+
+    Unescaping is not optional: `partialResponse` holds JSON whose quotes arrive
+    as `&quot;`, and re-encoding the escaped form gets the POST rejected with a
+    400 even when every field name is correct.
+    """
+    return {
+        name.decode(): html_mod.unescape(value.decode())
+        for name, value in _HIDDEN_RE.findall(html)
+    }
 
 
 def _items(load_data: list) -> list:
@@ -857,6 +956,7 @@ def parse(html: bytes, url: str) -> FormSpec:
         action_path=f"/forms/d/e/{form_id}/formResponse",
         page_count=page_count,
         questions=questions,
+        hidden=hidden_inputs(html),
     )
 ```
 
@@ -1158,7 +1258,19 @@ git commit -m "Add text-based answer matching with confidence scoring"
 - Produces:
   - `RequestBlob` dataclass: `host: str`, `path: str`, `body: str`, `headers: dict[str, str]`
   - `new_fbzx() -> str`
-  - `build(spec, filled, cookie, fbzx=None) -> RequestBlob`
+  - `build(spec, filled, cookie, email=None, fbzx=None) -> RequestBlob`
+  - `MissingToken` exception
+
+**Established empirically during the E1 gate — the payload the plan originally specified returns HTTP 400.** Measured against F1 by dropping one field at a time:
+
+| Field | Verdict | Source |
+|---|---|---|
+| `token` | **Required.** Without it: 400 | `spec.hidden["token"]`, rotates per page load |
+| `tag` | **Required.** Without it: 400 | `spec.hidden["tag"]` |
+| `emailAddress` | **Required** when the form collects the responder's email | caller supplies; `parse.signed_in_email()` reads it from the page |
+| `partialResponse`, `dlut`, `hud` | Optional — dropping them still records | — |
+
+`token` is **not** a reCAPTCHA value: the page carries no recaptcha, grecaptcha, or botguard reference. It is a plain hidden input, which is why scraping it works and why the design survives.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1173,10 +1285,11 @@ from fastform.match import FilledForm
 from fastform.parse import FormSpec
 
 
-def spec(pages=1):
+def spec(pages=1, hidden=None):
     return FormSpec(
         form_id="ABC", action_path="/forms/d/e/ABC/formResponse",
         page_count=pages, questions=[],
+        hidden=hidden if hidden is not None else {"token": "TOK", "tag": "TAG"},
     )
 
 
@@ -1239,6 +1352,40 @@ class TestBuild(unittest.TestCase):
             str(len(blob.body.encode("utf-8"))),
         )
 
+    def test_carries_token_and_tag_from_the_page(self):
+        # Measured: dropping either gets the POST rejected with 400.
+        blob = compile_mod.build(spec(), FilledForm(), "SID=x", fbzx="-1")
+        fields = self._fields(blob)
+        self.assertEqual(fields["token"], "TOK")
+        self.assertEqual(fields["tag"], "TAG")
+
+    def test_missing_token_raises_rather_than_posting_garbage(self):
+        with self.assertRaises(compile_mod.MissingToken):
+            compile_mod.build(
+                spec(hidden={"tag": "TAG"}), FilledForm(), "SID=x", fbzx="-1"
+            )
+
+    def test_missing_tag_raises(self):
+        with self.assertRaises(compile_mod.MissingToken):
+            compile_mod.build(
+                spec(hidden={"token": "TOK"}), FilledForm(), "SID=x", fbzx="-1"
+            )
+
+    def test_email_included_when_supplied(self):
+        blob = compile_mod.build(
+            spec(), FilledForm(), "SID=x", email="a@b.test", fbzx="-1"
+        )
+        self.assertEqual(self._fields(blob)["emailAddress"], "a@b.test")
+
+    def test_email_omitted_when_not_supplied(self):
+        blob = compile_mod.build(spec(), FilledForm(), "SID=x", fbzx="-1")
+        self.assertNotIn("emailAddress", self._fields(blob))
+
+    def test_page_fbzx_preferred_over_generated(self):
+        s = spec(hidden={"token": "TOK", "tag": "TAG", "fbzx": "42"})
+        blob = compile_mod.build(s, FilledForm(), "SID=x")
+        self.assertEqual(self._fields(blob)["fbzx"], "42")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -1274,6 +1421,18 @@ from fastform.parse import FormSpec
 
 HOST = "docs.google.com"
 
+#: Hidden inputs the server rejects the POST without. Established by dropping
+#: each field in turn against a real form: omitting either yields HTTP 400.
+REQUIRED_HIDDEN = ("token", "tag")
+
+
+class MissingToken(Exception):
+    """The page did not yield `token`/`tag`, so no POST can succeed.
+
+    Raised rather than sending a request that is certain to 400 — the failure is
+    better surfaced at arm time than as a mystery rejection mid-run.
+    """
+
 
 @dataclass
 class RequestBlob:
@@ -1292,14 +1451,26 @@ def build(
     spec: FormSpec,
     filled: FilledForm,
     cookie: str,
+    email: str | None = None,
     fbzx: str | None = None,
 ) -> RequestBlob:
+    missing = [k for k in REQUIRED_HIDDEN if not spec.hidden.get(k)]
+    if missing:
+        raise MissingToken(
+            f"page yielded no {', '.join(missing)} — the POST would be rejected"
+        )
+
     fields: list[tuple[str, str]] = [
         (f"entry.{entry_id}", value) for entry_id, value in filled.pairs
     ]
+    if email:
+        fields.append(("emailAddress", email))
     fields.append(("fvv", "1"))
-    fields.append(("fbzx", fbzx or new_fbzx()))
+    # Prefer the page's own fbzx; it is already paired with this token.
+    fields.append(("fbzx", fbzx or spec.hidden.get("fbzx") or new_fbzx()))
     fields.append(("pageHistory", spec.page_history))
+    for key in REQUIRED_HIDDEN:
+        fields.append((key, spec.hidden[key]))
     fields.append(("submissionTimestamp", "-1"))
 
     body = urllib.parse.urlencode(fields, encoding="utf-8")
@@ -1752,6 +1923,25 @@ class TestClassifyStructural(unittest.TestCase):
             Outcome.AUTH_FAIL,
         )
 
+    def test_signed_out_200_is_auth_fail_not_rejected(self):
+        """The regression this guards is the expensive one.
+
+        Google serves a signed-out sign-in-required form as 200 with the full
+        question structure. Without the sign-in marker check this body reaches
+        the FB_PUBLIC_LOAD_DATA_ branch and reports REJECTED, sending the
+        operator to hunt a payload bug while the real problem is a dead cookie.
+        """
+        body = (
+            b'<div data-sign-in-to-continue="true"></div>'
+            b"<script>var FB_PUBLIC_LOAD_DATA_ = [];</script>"
+        )
+        self.assertEqual(classify(200, None, body), Outcome.AUTH_FAIL)
+
+    def test_400_with_form_rerendered_is_rejected(self):
+        # Measured: a payload missing a required field returns 400, not 200.
+        body = b"<script>var FB_PUBLIC_LOAD_DATA_ = [];</script>"
+        self.assertEqual(classify(400, None, body), Outcome.REJECTED)
+
     def test_server_error_is_unknown(self):
         self.assertEqual(classify(500, None, b"oops"), Outcome.UNKNOWN)
 
@@ -1781,6 +1971,12 @@ from enum import Enum
 #: Present whenever a live form is rendered. Its reappearance after a POST means
 #: the submission bounced and we are looking at the form again.
 FORM_DATA_MARKER = b"FB_PUBLIC_LOAD_DATA_"
+
+#: Present only when a sign-in-required form is viewed while signed out.
+#: Google serves that case as HTTP 200 with the full form structure rather than
+#: redirecting, so without this marker a dead cookie is misread as a payload
+#: rejection — the worst possible diagnosis to hand an operator mid-run.
+SIGN_IN_MARKER = b'data-sign-in-to-continue="true"'
 
 #: Present on the "your response has been recorded" page.
 CONFIRM_MARKERS = (
@@ -1818,7 +2014,19 @@ def classify(status: int, location: str | None, body: bytes) -> Outcome:
             return Outcome.AUTH_FAIL
         return Outcome.UNKNOWN
 
-    if status != 200 or not body:
+    if not body:
+        return Outcome.UNKNOWN
+
+    # Auth first. A signed-out response carries the full form structure, so any
+    # later check would claim it as a rejection.
+    if SIGN_IN_MARKER in body:
+        return Outcome.AUTH_FAIL
+
+    # A rejected submission comes back 400 with the form re-rendered — measured,
+    # not assumed. Status alone therefore cannot decide anything.
+    if status == 400 and FORM_DATA_MARKER in body:
+        return Outcome.REJECTED
+    if status not in (200, 400):
         return Outcome.UNKNOWN
 
     # Order matters. Confirmation is checked before "closed" because a success
@@ -2223,6 +2431,16 @@ def main(argv=None) -> int:
         path = parts.path + ("?" + parts.query if parts.query else "")
         page = conn.get(path, cookie)
 
+        # Auth check BEFORE parsing. A signed-out sign-in-required form still
+        # serves the full question structure at HTTP 200, so parsing would
+        # succeed and we would only learn the truth from a wasted POST.
+        if parse.requires_sign_in(page.body):
+            print("AUTH FAIL: the form loaded signed out.")
+            print("config/cookies.txt is stale — recapture it from DevTools.")
+            return int(ExitCode.AUTH)
+
+        email = parse.signed_in_email(page.body)
+
         try:
             spec = parse.parse(page.body, args.url)
         except parse.NotParseable as exc:
@@ -2253,7 +2471,13 @@ def main(argv=None) -> int:
             print("\nAdd them to config/answers.toml, or re-run with --force.")
             return int(ExitCode.GAPS)
 
-        blob = compile_mod.build(spec, filled, cookie)
+        try:
+            blob = compile_mod.build(spec, filled, cookie, email=email)
+        except compile_mod.MissingToken as exc:
+            print(f"CANNOT BUILD REQUEST: {exc}")
+            print("Use the browser tab.")
+            return int(ExitCode.NOT_PARSEABLE)
+
         result = conn.send(blob)
         outcome = classify_mod.classify(result.status, result.location, result.body)
 
@@ -2261,6 +2485,7 @@ def main(argv=None) -> int:
         print(f"status     {result.status}")
         print(f"elapsed    {result.elapsed_ms:.1f} ms")
         print(f"confidence {filled.confidence:.2f}")
+        print(f"account    {email or '(none detected)'}")
 
         if outcome is classify_mod.Outcome.UNKNOWN:
             print("\nSubmission status is UNDETERMINED. Check the response sheet.")
