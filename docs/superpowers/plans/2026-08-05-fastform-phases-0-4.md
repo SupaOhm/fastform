@@ -67,15 +67,32 @@ __pycache__/
 This is manual work in a browser. Go to https://forms.google.com and create a form with these exact properties:
 
 - Title: `FastForm F1`
-- Settings → Responses → **Collect email addresses: off**
-- Settings → Responses → **Limit to 1 response: ON** (this forces sign-in)
+- Settings → Responses → **Collect email addresses: Verified**
+- Settings → Responses → **Limit to 1 response: OFF**
 - One section only.
 - Three questions, all **Short answer**, all **Required**:
   1. `What is your full name?`
   2. `What is your email address?`
   3. `What is your phone number?`
 
+**Why these two settings matter.** "Verified" is what forces sign-in, so the
+authenticated POST path actually gets exercised — and unlike "Responder input"
+it does not add a question we would have to answer, because Google fills the
+address from the session. Limit-to-one stays **off** so F1 remains submittable
+for the whole plan; Tasks 3, 8, 9, and 11 all submit to it repeatedly. Task 9
+turns limit-to-one on temporarily, at the one point where it is needed.
+
 Click **Send** → link icon → copy the URL. Save it somewhere you can paste later; it looks like `https://docs.google.com/forms/d/e/<LONG_ID>/viewform`.
+
+- [ ] **Step 3a: Confirm the form really does require sign-in**
+
+Open the F1 URL in a **private/incognito window**.
+
+Expected: Google asks you to sign in before showing the form. If the form
+renders without asking, "Verified" did not take effect — go back to
+Settings → Responses and set it. Everything downstream assumes an authenticated
+form, and a form that does not need auth would let the whole plan pass while
+proving nothing.
 
 - [ ] **Step 4: Submit F1 once by hand and capture the request**
 
@@ -98,7 +115,7 @@ echo "fixtures/*.curl.txt" >> .gitignore
 
 In the same DevTools Network panel, click the `formResponse` request → **Headers** → **Request Headers** → find `Cookie:`. Copy the entire value (it is long).
 
-Write it to `config/cookies.txt` as a single line. The leading `Cookie:` is optional — Task 2 strips it either way.
+Write it to `config/cookies.txt` as a single line, **value only — do not include the leading `Cookie:`**. The Python loader in Task 2 strips that prefix as a safety net, but the shell `curl` in the next step does not, and a doubled `Cookie: Cookie:` header silently produces a signed-out page.
 
 - [ ] **Step 6: Save the form page HTML as a fixture**
 
@@ -445,6 +462,9 @@ Expected: `status=200` and a non-trivial byte count. A `status=302` with a `loca
 
 Open F1 in Google Forms → **Responses** tab.
 
+F1 has limit-to-one **off**, so this is a second row alongside the manual
+submission from Task 1 — that is expected, and it is why limit-to-one is off.
+
 **PASS:** a new row appeared containing `E1 Gate Test`. The design is viable. Continue.
 
 **FAIL:** no new row. Stop here. Capture what you can and re-plan:
@@ -464,7 +484,7 @@ git commit -m "Add E1 gate spike: cookie-only POST records a response"
 
 ---
 
-### Task 4: Create test forms F2, F3, F4
+### Task 4: Create test forms F3 and F4
 
 **Files:**
 - Modify: `fixtures/README.md`
@@ -477,15 +497,18 @@ git commit -m "Add E1 gate spike: cookie-only POST records a response"
 
 Deferred until now on purpose: if Task 3 had failed, these forms would have been wasted effort.
 
-- [ ] **Step 1: Create F2**
+The spec's test bed pairs F1 (limit-to-one ON) with F2 (limit-to-one OFF).
+This plan inverts that: F1 runs with limit-to-one **off** so it stays
+submittable throughout, and Task 9 flips it on for one capture. That makes a
+separate always-off F2 redundant here. The permanently-ON variant the spec calls
+F1 is what Phase 5 will need, for E3's comparison of overwrite behavior with the
+setting on versus off — it gets created in that plan.
 
-Duplicate F1 (Forms → ⋮ → Make a copy), title it `FastForm F2`, and change one setting: **Limit to 1 response: OFF**. Keep sign-in required by leaving "Collect email addresses" set to **Responder input**.
+**Both forms below use Settings → Responses → Collect email addresses: Verified**, for the same reason F1 does — it forces sign-in without adding a question.
 
-Save its viewform URL.
+- [ ] **Step 1: Create F3 — multi-section, mixed types**
 
-- [ ] **Step 2: Create F3 — multi-section, mixed types**
-
-Title `FastForm F3`. Sign-in required, limit-to-1 off. Three sections:
+Title `FastForm F3`. Collect email addresses: **Verified**. Limit to 1 response: **OFF**. Three sections:
 
 **Section 1:**
 - `What is your full name?` — Short answer, Required
@@ -503,9 +526,9 @@ Title `FastForm F3`. Sign-in required, limit-to-1 off. Three sections:
 
 Save its viewform URL.
 
-- [ ] **Step 3: Create F4 — validation and a file upload**
+- [ ] **Step 2: Create F4 — validation and a file upload**
 
-Title `FastForm F4`. Sign-in required. One section:
+Title `FastForm F4`. Collect email addresses: **Verified**. One section:
 
 - `Numeric code` — Short answer, Required, Response validation → Number → Between → `1000` and `9999`
 - `Contact email` — Short answer, Required, Response validation → Text → Email address
@@ -513,7 +536,7 @@ Title `FastForm F4`. Sign-in required. One section:
 
 Save its viewform URL.
 
-- [ ] **Step 4: Capture F3 and F4 page fixtures**
+- [ ] **Step 3: Capture F3 and F4 page fixtures**
 
 ```bash
 cd /Users/supa/projects/active/fastform
@@ -524,7 +547,7 @@ grep -c FB_PUBLIC_LOAD_DATA_ fixtures/f3-viewform.html fixtures/f4-viewform.html
 
 Expected: `fixtures/f3-viewform.html:1` and `fixtures/f4-viewform.html:1`
 
-- [ ] **Step 5: Record the URLs**
+- [ ] **Step 4: Record the URLs**
 
 Append to `fixtures/README.md`:
 
@@ -532,10 +555,11 @@ Append to `fixtures/README.md`:
 
 ## Test forms
 
+All require sign-in via Collect email addresses → Verified.
+
 | Form | Purpose | URL |
 |------|---------|-----|
-| F1 | limit-to-1 ON, 3 required short answers | <F1_URL> |
-| F2 | limit-to-1 OFF, otherwise identical to F1 | <F2_URL> |
+| F1 | 3 required short answers; limit-to-1 OFF (temporarily ON in Task 9) | <F1_URL> |
 | F3 | 3 sections, mixed question types | <F3_URL> |
 | F4 | validation rules + file upload | <F4_URL> |
 
@@ -543,11 +567,11 @@ Append to `fixtures/README.md`:
 - `f4-viewform.html` — validation and file-upload fixture for blocker detection.
 ```
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add fixtures/README.md fixtures/f1-viewform.html fixtures/f3-viewform.html fixtures/f4-viewform.html
-git commit -m "Add test forms F2-F4 and page fixtures"
+git commit -m "Add test forms F3-F4 and page fixtures"
 ```
 
 ---
@@ -565,7 +589,9 @@ git commit -m "Add test forms F2-F4 and page fixtures"
   - `FormSpec` dataclass: `form_id: str`, `action_path: str`, `page_count: int`, `questions: list[Question]`; properties `page_history: str`, `blockers: list[Question]`
   - `parse(html: bytes, url: str) -> FormSpec`
   - `form_id_from_url(url: str) -> str`
-  - `TYPE_FILE_UPLOAD`, `TYPE_SECTION`, and the other type constants.
+  - `NotParseable` exception
+  - `BLOCKER_TYPES: frozenset[int]` and `CHOICE_TYPES: frozenset[int]` — Task 6 imports both by name
+  - `TYPE_SHORT_ANSWER`, `TYPE_PARAGRAPH`, `TYPE_MULTIPLE_CHOICE`, `TYPE_DROPDOWN`, `TYPE_CHECKBOXES`, `TYPE_LINEAR_SCALE`, `TYPE_GRID`, `TYPE_SECTION`, `TYPE_DATE`, `TYPE_TIME`, `TYPE_FILE_UPLOAD`
 
 **Important:** the index positions inside `FB_PUBLIC_LOAD_DATA_` below are my best understanding, not verified fact. Step 1 makes you check them against your own fixture before writing code. If they differ, adjust the constants — the tests assert on question text and entry IDs you control, so they will tell you when you have it right.
 
@@ -860,7 +886,7 @@ git commit -m "Add form structure parser"
 - Create: `tests/test_match.py`
 
 **Interfaces:**
-- Consumes: `Question`, `FormSpec`, `CHOICE_TYPES` from `fastform.parse`.
+- Consumes: `Question`, `FormSpec`, `BLOCKER_TYPES`, `CHOICE_TYPES` from `fastform.parse`.
 - Produces:
   - `FilledForm` dataclass: `pairs: list[tuple[str, str]]`, `gaps: list[Question]`, `blockers: list[Question]`, `confidence: float`
   - `load_bank(path: Path | None = None) -> list[dict]`
@@ -1575,9 +1601,9 @@ def main() -> int:
     ap.add_argument("--url", required=True)
     ap.add_argument("--name", required=True, help="fixture suffix, e.g. success")
     ap.add_argument(
-        "--drop-required",
+        "--drop-one-required",
         action="store_true",
-        help="omit every required field, to provoke a validation rejection",
+        help="omit a single required field, to provoke a validation rejection",
     )
     args = ap.parse_args()
 
@@ -1592,8 +1618,19 @@ def main() -> int:
         return 0
 
     filled = match.fill(spec, match.load_bank())
-    if args.drop_required:
-        filled.pairs = []
+
+    if args.drop_one_required:
+        # Drop exactly one required answer rather than emptying the payload.
+        # An entirely empty POST risks being treated as a draft rather than a
+        # rejection, which would make the fixture the wrong shape.
+        required_ids = {q.entry_id for q in spec.questions if q.required}
+        for index, (entry_id, _) in enumerate(filled.pairs):
+            if entry_id in required_ids:
+                dropped = filled.pairs.pop(index)
+                print(f"dropped required field entry.{dropped[0]}")
+                break
+        else:
+            raise SystemExit("no required field was filled — nothing to drop")
 
     blob = compile_mod.build(spec, filled, cookie)
     conn = http.client.HTTPSConnection(blob.host, timeout=15)
@@ -1617,37 +1654,53 @@ if __name__ == "__main__":
 
 - [ ] **Step 2: Capture all five fixtures**
 
+All four go against F1, in this order. Two of them need a Forms setting toggled
+first — do them in sequence, not out of order.
+
 ```bash
 cd /Users/supa/projects/active/fastform
 
-# 1. success — F2 has limit-to-1 off, so this is repeatable
-python3 tools/capture_responses.py --url '<F2_VIEWFORM_URL>' --name success
+# 1. success — F1 has limit-to-1 off, so this is repeatable
+python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name success
 
-# 2. rejected — same form, required fields stripped
-python3 tools/capture_responses.py --url '<F2_VIEWFORM_URL>' --name rejected --drop-required
-
-# 3. already-responded — F1 has limit-to-1 on and already has your E1 row
-python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name already
-
-# 4. closed — turn OFF "Accepting responses" on F2 in the Forms UI first, then:
-python3 tools/capture_responses.py --url '<F2_VIEWFORM_URL>' --name closed
-#    then turn accepting responses back ON
-
-# 5. auth-fail
-printf 'SID=definitely-not-valid' > /tmp/bad-cookies.txt
-cp config/cookies.txt /tmp/real-cookies.txt
-cp /tmp/bad-cookies.txt config/cookies.txt
-python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name authfail
-cp /tmp/real-cookies.txt config/cookies.txt
+# 2. rejected — one required field omitted
+python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name rejected --drop-one-required
 ```
 
-Verify all five exist:
+**3. closed.** In the Forms UI, turn **OFF** F1's "Accepting responses". Then:
+
+```bash
+python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name closed
+```
+
+The tool takes its not-parseable branch here and saves the GET body — that page
+*is* the closed-form page, which is what the classifier needs. Now turn
+**Accepting responses back ON.**
+
+**4. already-responded.** In the Forms UI, turn **ON** F1's "Limit to 1 response".
+The rows already in the sheet make your account count as having responded. Then:
+
+```bash
+python3 tools/capture_responses.py --url '<F1_VIEWFORM_URL>' --name already
+```
+
+This also takes the not-parseable branch, because an already-responded form does
+not render its questions. Now turn **Limit to 1 response back OFF**, or Task 11's
+end-to-end check will fail.
+
+There is deliberately no `authfail` fixture. `AUTH_FAIL` is detected from the
+redirect status and `Location` header, neither of which a saved body preserves —
+the fixture would be unusable, and the structural unit test in Step 4 already
+covers it. Capturing it would also mean temporarily overwriting your real
+`config/cookies.txt`, which is a needless risk for an artifact nothing reads.
+
+Verify all four exist:
 
 ```bash
 ls -la fixtures/resp-*.bin
 ```
 
-Expected: `resp-success.bin`, `resp-rejected.bin`, `resp-already.bin`, `resp-closed.bin`, `resp-authfail.bin`
+Expected: `resp-success.bin`, `resp-rejected.bin`, `resp-closed.bin`, `resp-already.bin` (plus `resp-e1.bin` from Task 3).
 
 - [ ] **Step 3: Inspect what actually distinguishes them**
 
@@ -1673,7 +1726,9 @@ from fastform.classify import Outcome, classify
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
-# Each fixture was captured from a real submission in Task 9 Step 2.
+# Captured in Task 9 Step 2. The first two are POST responses; the last two are
+# GET bodies, because a closed or already-responded form never renders far
+# enough to POST. classify() handles both, which is why this list is uniform.
 CASES = [
     ("resp-success.bin", 200, None, Outcome.RECORDED),
     ("resp-rejected.bin", 200, None, Outcome.REJECTED),
@@ -1811,6 +1866,15 @@ git commit -m "Add response classifier with captured fixtures"
 - Produces:
   - `Response` dataclass: `status: int`, `location: str | None`, `body: bytes`, `elapsed_ms: float`
   - `WarmConnection` class: `connect()`, `heartbeat()`, `get(path, cookie) -> Response`, `send(blob) -> Response`, `close()`
+
+**Be clear about what this buys at Phase 4.** A hand-run tool connects on demand,
+so the connection is cold on first use and none of the spec's warm-pool latency
+win applies yet — that needs a long-running daemon, which is Phase 7. What this
+does buy immediately is real: `fire.py` performs its GET and its POST on the
+same connection, so the POST costs no handshake at all. One saved TLS setup on
+the request that matters. The pool of 2–3 connections and the heartbeat loop are
+Phase 7's job; `heartbeat()` exists here because it is small and belongs with
+the class it operates on, not because anything in this plan calls it in a loop.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -2163,7 +2227,14 @@ def main(argv=None) -> int:
             spec = parse.parse(page.body, args.url)
         except parse.NotParseable as exc:
             print(f"NOT PARSEABLE: {exc}")
-            print("Form is closed or deleted. Use the browser tab.")
+            if page.status in (301, 302, 303, 307, 308):
+                # A shortened forms.gle link lands here. Redirects are not
+                # followed at this phase — say so rather than blaming the form.
+                print(f"The URL redirected to: {page.location}")
+                print("Pass the full https://docs.google.com/forms/d/e/.../viewform URL.")
+            else:
+                print("Form is closed, already responded to, or deleted.")
+            print("Use the browser tab.")
             return int(ExitCode.NOT_PARSEABLE)
 
         filled = match.fill(spec, match.load_bank())
@@ -2211,19 +2282,19 @@ python3 -m unittest tests.test_fire -v
 
 Expected: `Ran 6 tests` … `OK`
 
-- [ ] **Step 5: Verify end to end against F2**
+- [ ] **Step 5: Verify end to end against F1**
 
-F2 has limit-to-1 off, so this is repeatable.
+F1 has limit-to-1 off, so this is repeatable. If Task 9 left it on, turn it off first.
 
 ```bash
 cd /Users/supa/projects/active/fastform
-python3 -m fastform.fire --url '<F2_VIEWFORM_URL>' --no-browser
+python3 -m fastform.fire --url '<F1_VIEWFORM_URL>' --no-browser
 echo "exit=$?"
 ```
 
 Expected: `outcome    RECORDED`, an elapsed time in the low hundreds of milliseconds, and `exit=0`.
 
-Confirm a new row appeared in F2's Responses tab. **This is the real check** — the classifier saying `RECORDED` is not proof on its own.
+Confirm a new row appeared in F1's Responses tab. **This is the real check** — the classifier saying `RECORDED` is not proof on its own.
 
 - [ ] **Step 6: Verify the gap path**
 
@@ -2317,15 +2388,27 @@ All of these must hold before this plan is considered complete:
 
 1. `python3 -m unittest discover -s tests -v` passes with no failures.
 2. `python3 tools/curl_diff.py --curl fixtures/f1-manual-submit.curl.txt --url <F1_URL>` reports `MISSING — none`.
-3. `python3 -m fastform.fire --url <F2_URL>` exits `0` and a new row appears in F2's Responses tab.
+3. `python3 -m fastform.fire --url <F1_URL>` exits `0` and a new row appears in F1's Responses tab.
 4. `python3 -m fastform.fire --url <F4_URL>` exits `6` and reports the file upload as a blocker, without submitting.
-5. `git status` shows no untracked `config/cookies.txt` or `fixtures/*.curl.txt`.
+5. No secrets are tracked. Verify with `git ls-files | grep -E 'cookies\.txt|\.curl\.txt'` — expected: no output. (`git status` would not reveal this; ignored files do not appear as untracked.)
+6. F1 is left with **Limit to 1 response OFF** and **Accepting responses ON**, so it stays usable.
 
 ## What this plan does not build
 
 Carried forward to the next plan, after calibration supplies the numbers:
 
+- A second test form with limit-to-one permanently ON, needed by E3's overwrite comparison and not by this plan
 - Experiments E3–E9 and the `calibrate.py` harness (spec Phase 5)
 - `strategy.py`: retry, the timeout probe, stop conditions (spec Phase 6)
 - `intake.py`, `tui.py`, `daemon.py`, `ARMED_HOLDING`, the confirm gate (spec Phase 7)
 - Rehearsals (spec Phase 8)
+
+Two things from the spec's ARMING section are also absent here, and `fire.py`
+reports them rather than handling them:
+
+- **URL normalization and short-link resolution.** `forms.gle` links, chat-paste
+  punctuation, and redirect wrappers are not handled. Pass the full
+  `docs.google.com/forms/d/e/.../viewform` URL. This belongs with `intake.py` in
+  Phase 7; `fire.py` prints the redirect target so the failure is legible.
+- **The multi-connection warm pool and heartbeat loop.** See the note in Task 10
+  — a hand-run tool has no idle period to warm through.
