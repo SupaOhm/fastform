@@ -99,7 +99,7 @@ not capability.
 fastform/
   config/
     answers.toml      # answer bank: text patterns -> values
-    profile.toml      # timeouts, poll intervals, strategy, gate threshold
+    profile.toml      # timeouts, poll intervals, gate threshold, hold policy
     classify.toml     # response markers (emitted by calibration, not hand-written)
     cookies.txt       # extracted Google auth cookies (gitignored)
   fastform/
@@ -129,7 +129,9 @@ fastform/
   downstream of this knows what a form is.
 - **`Outcome`** — `RECORDED | REJECTED | CLOSED | ALREADY_RESPONDED |
   AUTH_FAIL | UNKNOWN`. `classify.py` is a pure function from response bytes to
-  this enum, so it tests trivially against saved fixtures.
+  this enum, so it tests trivially against saved fixtures. It classifies both
+  POST responses and probe-GET bodies — `ALREADY_RESPONDED` in particular is
+  normally only observable on a GET, not in the POST response itself.
 
 ### Module boundaries
 
@@ -158,8 +160,12 @@ degraded no-dependency mode.
 `WAITING → ARMING → ARMED → FIRING → SETTLED`, with connection warm-up running
 as a background service throughout.
 
-`ARMING` has one sub-state, `PRE_OPEN`, entered when the URL resolves to a form
-that is not yet accepting responses. See ARMING below.
+Two sub-states:
+
+- **`PRE_OPEN`** (under `ARMING`) — the URL resolved to a form that is not yet
+  accepting responses, so there is no structure to parse. See ARMING below.
+- **`ARMED_HOLDING`** (under `ARMED`) — the payload is built but `open_at` has
+  not yet arrived. See Holding below.
 
 **Boot** happens hours early and is where failures belong: load config, load
 cookies, then perform a real authenticated GET and confirm the account email
@@ -175,15 +181,21 @@ Three channels feed one queue in `intake.py`, all optional and independently
 toggleable, because the delivery channel is unknown:
 
 - **stdin** — the operator types or pastes into the waiting prompt. Covers the
-  "URL read out verbally" case. Always available; the only channel in the MVP.
+  "URL read out verbally" case. Always available; the only channel present in
+  the Phase 1–4 version.
 - **clipboard** — `NSPasteboard.changeCount` polled at 5ms, so copying the URL
   is the operator's only action. Any URL-shaped string on the clipboard arms the
   system.
 - **LAN listener** — `http.server` in a thread with a single endpoint, paired
   with an iOS share-sheet Shortcut, for the case where the URL lands on a phone.
 
-Whichever channel fires first wins; the others are ignored for the remainder of
-the run. All three normalize through the same path described below.
+Whichever channel delivers first triggers arming. Intake does **not** shut down
+at that point: during `ARMED_HOLDING` a later URL that differs from the held one
+supersedes it and re-arms, because an organizer replacing the form with a new
+link is a real possibility and the held payload would be worthless. A repeat of
+the same URL is ignored. Intake stops only on entering `FIRING`.
+
+All three channels normalize through the same path described below.
 
 ### ARMING
 
@@ -209,6 +221,40 @@ known open on exit from `PRE_OPEN`, firing always uses `single` — `optimistic`
 has nothing left to save. `PRE_OPEN` is the slow path, costing roughly two extra
 round trips versus arriving at an already-open form, and that cost is
 structural.
+
+On successful arming the system enters `ARMED_HOLDING` if `open_at` is set and
+still in the future, and `FIRING` otherwise.
+
+### Holding
+
+If `open_at` is set in `profile.toml` and has not yet passed, arming completes
+into `ARMED_HOLDING` rather than firing. This is the "URL leaked early" case,
+and holding is the default because firing early is a one-way door: a submission
+recorded two hours before the announced open may be discarded by the organizer,
+and under limit-to-one there is no second attempt. If `open_at` is unset,
+arming proceeds directly to `FIRING`.
+
+The point of holding is not the wait — it is that **parsing, matching, and gap
+reporting all happen immediately on URL receipt**, hours before they matter. An
+unmatched required question discovered at 1pm is an answer-bank edit; the same
+question discovered at 3:30:00 is the loss. The gate renders as soon as arming
+completes and stays on screen for the duration of the hold, showing the filled
+payload, any gaps, and a countdown.
+
+During the hold:
+
+- **Gaps stay editable.** Fill them at any point; the payload recompiles.
+- **The form is re-validated** on an interval. An organizer may edit the form,
+  close it to reset, or replace it between leak and open. If the question set
+  changes, entry IDs may go stale, so a re-GET that detects a structural change
+  re-runs matching and flags it loudly rather than firing a payload built
+  against a form that no longer exists.
+- **A replacement URL supersedes the held one.** Intake stays live throughout
+  the hold; a different URL re-arms from scratch.
+- **A keypress fires early**, overriding the hold, for the case where the
+  operator judges that the announced time is not binding.
+
+At `open_at`, firing proceeds automatically using whichever mode applies.
 
 ### Matching
 
@@ -253,12 +299,18 @@ the payload minimal.
 Two modes in `strategy.py`, selected at runtime from what `parse.py` learned
 rather than guessed in config:
 
-- **`single`** — one POST, classify, done. Used whenever the form was already
-  open at arming time, and always on exit from `PRE_OPEN`.
-- **`optimistic`** — POST every `poll_ms` from a start time until terminal.
-  Saves a full round trip by eliminating the detect→fire gap. Applies only to
-  the case where the form parsed but is scheduled to open later, and only if
-  calibration (E4) confirms a closed-form POST is a no-op.
+- **`single`** — one POST, classify, done. Used whenever the form is known open
+  at the moment of firing: no hold was configured, or the hold expired with the
+  form still accepting. Always used on exit from `PRE_OPEN`, since the form is
+  known open there by definition.
+- **`optimistic`** — POST every `poll_ms` until terminal. Reachable in exactly
+  one situation: we hold a parsed `FormSpec` from `ARMED_HOLDING`, and hold-time
+  re-validation shows the form has since closed — the organizer shut it to reset
+  before the announced open. Because entry IDs are already in hand, POST-polling
+  through the reopen saves the full round trip that `PRE_OPEN` cannot avoid.
+  Requires calibration (E4) confirming a closed-form POST is a no-op; without
+  that finding the mode is disabled and this case degrades to `PRE_OPEN`
+  behavior.
 
 Stop conditions:
 
@@ -297,9 +349,11 @@ we cannot tell what state we are in.
   minutes long and allocates a response body per poll, so the collector stays on
   between polls and is disabled only around each send.
 - Blob fully materialized at arm time; the send path allocates nothing.
-- Fire on the main thread. **Intake threads stop on entering ARMED** — they have
-  done their job, and the 5ms clipboard poll is a spin loop, not a blocked read,
-  so leaving it running would contend during exactly the window being protected.
+- Fire on the main thread. **Intake threads stop on entering `FIRING`**, not on
+  arming — a replacement URL during `ARMED_HOLDING` must still be able to land.
+  Stopping them matters because the 5ms clipboard poll is a spin loop, not a
+  blocked read, and would otherwise contend during exactly the window being
+  protected.
 - Stage timestamps via `perf_counter_ns()` into a preallocated list, flushed
   after SETTLED. No logging I/O in the hot path.
 - Run under `caffeinate -dimsu` in a foreground terminal to avoid App Nap and
@@ -397,7 +451,7 @@ practiced rather than met for the first time on the day.
 | 4 | `classify.py` + E2 fixtures, `transport.py` warm pool, **single-shot sender** | Two-script seam complete, usable by hand |
 | 5 | Calibration harness: E3–E9 | emits `classify.toml`, measured `profile.toml` |
 | 6 | `strategy.py` with the stop-condition table | driven by Phase 5 findings |
-| 7 | `intake.py` (stdin → clipboard → LAN), `tui.py`, `daemon.py` | the daemon |
+| 7 | `intake.py` (stdin → clipboard → LAN), `tui.py`, `daemon.py` incl. `ARMED_HOLDING` | the daemon |
 | 8 | Rehearsals | — |
 
 **Phase 1 is a hard gate.** If cookie-only POST does not work the design changes
@@ -411,13 +465,16 @@ calibration has run and there is nothing on which to base correct retry
 behavior. `strategy.py` in Phase 6 replaces it with measured retry discipline.
 Until then, a timed-out send is treated as a loss and handed to the browser.
 
+**Holding is manual before Phase 7.** `ARMED_HOLDING` lives in `daemon.py`, so
+in the Phase 1–4 version the operator holds by running the parse step early and
+the send step at the chosen moment. The two-script seam makes this natural, and
+it preserves the property that matters most — gaps surface at parse time, hours
+before firing.
+
 **Phases 1–4 are the first usable version.** Paste a URL in a shell, get a
 submission in roughly one to two seconds including typing. It is competitive on
 its own, and it is what to fall back to if later phases are incomplete when the
-event arrives.
-
-Its sender fires exactly once (see Phase 4 below), so it is safe by construction
-rather than by logic. What Phases 5–8 add is speed and the ability to *recover*:
+event arrives. What Phases 5–8 add is speed and the ability to *recover*:
 without `strategy.py`, a timed-out send is simply a loss, because nothing is
 allowed to investigate or resend. That is an acceptable trade for a version with
 no measurements behind it, but it is a real limitation, not a rough edge.
@@ -436,9 +493,9 @@ Deliberately not built:
 - Headless-browser fallback.
 - Retry-with-backoff in any form. Retry is check-then-act or nothing.
 
-Relative to the Phase 1–4 MVP, these are gold-plating and may be dropped if time
-runs short: the LAN listener (stdin works), the ctypes clipboard binding (stdin
-works), the multi-socket warm pool (one socket works), optimistic polling
+Relative to the Phase 1–4 version, these are gold-plating and may be dropped if
+time runs short: the LAN listener (stdin works), the ctypes clipboard binding
+(stdin works), the multi-socket warm pool (one socket works), optimistic polling
 (single-shot works), the TUI (a printed table and `input()` works).
 
 ## Known risks
@@ -454,5 +511,10 @@ works), the multi-socket warm pool (one socket works), optimistic polling
   it is not, and would lose the race anyway.
 - **Google cookies may hit a "verify it's you" challenge** on the day. Mitigated
   by the boot-time authenticated GET, run well before the event.
+- **The form may be edited between an early leak and the announced open**,
+  staling the entry IDs a held payload was built against. Mitigated by hold-time
+  re-validation, which re-runs matching on a detected structural change. A
+  wholly different replacement URL is handled by intake staying live through the
+  hold, but only if that new URL actually reaches the operator.
 - **Organizer rules may forbid automated submission.** A disqualification risk
   independent of any technical decision here; the operator has accepted it.
