@@ -509,8 +509,15 @@ time runs short: the LAN listener (stdin works), the ctypes clipboard binding
 - **A file upload question breaks the direct-POST path entirely.** Detected at
   parse time as a blocker and routed to the browser. Detection is cheap; solving
   it is not, and would lose the race anyway.
-- **Google cookies may hit a "verify it's you" challenge** on the day. Mitigated
-  by the boot-time authenticated GET, run well before the event.
+- **Google cookies may hit a "verify it's you" challenge** on the day. The
+  boot-time authenticated GET only partly mitigates this. It detects a signed-out
+  session by the redirect to `accounts.google.com`, but a captcha, consent, or
+  "unusual traffic" interstitial served with HTTP 200 is indistinguishable from a
+  signed-in page by status alone, and would be reported as authenticated. Closing
+  that gap needs a captured sample of such a page to derive a marker from, which
+  calibration should collect if one ever appears. Until then, treat a green
+  boot-time check as necessary but not sufficient, and confirm by eye that a form
+  actually renders.
 - **The form may be edited between an early leak and the announced open**,
   staling the entry IDs a held payload was built against. Mitigated by hold-time
   re-validation, which re-runs matching on a detected structural change. A
