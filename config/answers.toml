@@ -1,0 +1,17 @@
+# Answer bank. Each entry matches a question by text and supplies a value.
+#   match — list of phrases; scored against question text (see fastform/match.py)
+#   regex — optional; a hit here is an exact match, outranking everything
+#   value — what gets submitted
+
+[[answer]]
+match = ["full name", "your name", "name"]
+value = "Test Person"
+
+[[answer]]
+match = ["email address", "email"]
+regex = "e-?mail"
+value = "test@example.com"
+
+[[answer]]
+match = ["phone number", "phone", "mobile"]
+value = "0800000000"
