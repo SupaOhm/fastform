@@ -158,6 +158,9 @@ degraded no-dependency mode.
 `WAITING → ARMING → ARMED → FIRING → SETTLED`, with connection warm-up running
 as a background service throughout.
 
+`ARMING` has one sub-state, `PRE_OPEN`, entered when the URL resolves to a form
+that is not yet accepting responses. See ARMING below.
+
 **Boot** happens hours early and is where failures belong: load config, load
 cookies, then perform a real authenticated GET and confirm the account email
 comes back. Dead cookies found at T-2h are an inconvenience; found at T+0 they
@@ -196,9 +199,16 @@ The GET has four outcomes:
 | Response | Action |
 |---|---|
 | Form renders | Parse, match, compile. Full speed available. |
-| Closed page | No entry IDs, cannot compile. Enter `PRE_OPEN`: GET-poll until it renders, then arm, then fire. |
+| Closed page | No entry IDs, cannot compile. Enter `PRE_OPEN`. |
 | Sign-in redirect | Cookies dead. Stop loud, hand to the browser tab. |
 | 404 | Bad URL. Return to `WAITING`, keep listening. |
+
+**`PRE_OPEN`** GET-polls at `poll_ms` until the form renders, then completes
+arming (parse, match, compile) and proceeds to `FIRING`. Because the form is
+known open on exit from `PRE_OPEN`, firing always uses `single` — `optimistic`
+has nothing left to save. `PRE_OPEN` is the slow path, costing roughly two extra
+round trips versus arriving at an already-open form, and that cost is
+structural.
 
 ### Matching
 
@@ -216,7 +226,10 @@ is a silent-rejection generator, so a value matching no option counts as a gap
 even when the question matched perfectly.
 
 Auto-fire requires `confidence >= threshold AND no gaps AND no blockers`.
-Everything else goes to the gate.
+
+Gaps go to the gate. **Blockers bypass the gate entirely** and go straight to
+browser handoff — a file upload cannot be resolved with a keypress at a
+terminal, and presenting it at the gate would waste the seconds that matter.
 
 ### The gate
 
@@ -237,15 +250,15 @@ the payload minimal.
 
 ### FIRING
 
-Three modes in `strategy.py`, selected at runtime from what `parse.py` learned
+Two modes in `strategy.py`, selected at runtime from what `parse.py` learned
 rather than guessed in config:
 
-- **`single`** — one POST, classify, done.
-- **`poll_get_then_post`** — forced when the form was closed at arming.
+- **`single`** — one POST, classify, done. Used whenever the form was already
+  open at arming time, and always on exit from `PRE_OPEN`.
 - **`optimistic`** — POST every `poll_ms` from a start time until terminal.
-  Saves a full round trip by eliminating the detect→fire gap. Available only
-  when the form parsed successfully, and only if calibration confirms a
-  closed-form POST is a no-op.
+  Saves a full round trip by eliminating the detect→fire gap. Applies only to
+  the case where the form parsed but is scheduled to open later, and only if
+  calibration (E4) confirms a closed-form POST is a no-op.
 
 Stop conditions:
 
@@ -256,19 +269,37 @@ Stop conditions:
 | `REJECTED` | Stop. Payload is wrong; repeating will not help. Surface to gate. |
 | `CLOSED` | Keep polling — expected pre-open state. |
 | `AUTH_FAIL` | Stop loud, hand to browser. |
-| timeout / socket error | Probe, never blind-retry: GET on a second warm socket. `ALREADY_RESPONDED` means recorded; otherwise safe to resend. |
+| `UNKNOWN` | Stop sending. Probe once; if inconclusive, hand to browser with a loud warning that submission status is undetermined. Never resend on an unclassifiable response. |
+| timeout / socket error | Probe, never blind-retry. Behavior depends on limit-to-one, below. |
 
 Plus a hard `max_sends` cap and a wall-clock deadline, both config.
 
-The probe is definitive only when limit-to-one is on. `parse.py` already
-established whether it is, so `strategy` branches on fact rather than on a
-config guess.
+**Timeout behavior branches on limit-to-one**, which `parse.py` already
+established, so `strategy` branches on fact rather than a config guess:
+
+- **Limit-to-one ON** — GET-probe on a second warm socket. `ALREADY_RESPONDED`
+  means the send landed; stop. Anything else means it did not; resend.
+- **Limit-to-one OFF** — the probe cannot distinguish recorded from lost, because
+  there is no already-responded state to observe. Resend directly, up to
+  `max_sends`. A duplicate row is acceptable here: the organizer takes the
+  earliest qualifying response, so an extra row costs nothing while a lost
+  submission costs everything. Skipping the probe also saves a round trip.
+
+`UNKNOWN` is deliberately more conservative than a timeout. A timeout means the
+send may not have landed; an unclassifiable response means it may well have, and
+we cannot tell what state we are in.
 
 ### Jitter control
 
-- `gc.disable()` on entering ARMED, re-enabled at SETTLED.
+- `gc.freeze()` on entering ARMED, moving everything allocated so far into the
+  permanent generation. `gc.disable()` only across the actual send window, not
+  from ARMED to SETTLED — in `PRE_OPEN` or a long `optimistic` run that window is
+  minutes long and allocates a response body per poll, so the collector stays on
+  between polls and is disabled only around each send.
 - Blob fully materialized at arm time; the send path allocates nothing.
-- Fire on the main thread; intake threads sit blocked on I/O.
+- Fire on the main thread. **Intake threads stop on entering ARMED** — they have
+  done their job, and the 5ms clipboard poll is a spin loop, not a blocked read,
+  so leaving it running would contend during exactly the window being protected.
 - Stage timestamps via `perf_counter_ns()` into a preallocated list, flushed
   after SETTLED. No logging I/O in the hot path.
 - Run under `caffeinate -dimsu` in a foreground terminal to avoid App Nap and
@@ -320,10 +351,19 @@ Each emits fixtures and populates config.
   accepted? Does a self-generated random `fbzx` work, or must it come from the
   page? Determines whether arming hours early is a real capability.
 - **E7 — latency and jitter profile.** Fifty submissions to F2, cold socket vs.
-  warm, recording p50/p95/max. Produces the actual timeout and `max_sends`
-  values instead of guesses.
+  warm, recording p50/p95/max. Sets the send timeout (from p95, not p50 — the
+  timeout exists to catch the tail) and quantifies what warm-up actually buys.
+  `max_sends` is a safety cap, not a latency figure, and is set from E3's
+  overwrite findings instead.
 - **E8 — rate limiting.** Poll GET at the intended interval for 60s. Any 429 or
   captcha? Sets a safe `poll_ms`.
+- **E9 — warm connection survival.** Hold a TLS connection to `docs.google.com`
+  with the intended heartbeat for three hours, then fire on it and confirm the
+  submission lands. Google may reap idle connections, NAT mappings expire, and
+  consumer routers drop state. The entire warm-pool premise rests on this and
+  nothing else tests it. If connections do not survive, the fix is a shorter
+  heartbeat or periodic reconnection — determine which, and set the heartbeat
+  interval from the measured survival time rather than the assumed 5–10s.
 
 ### Highest-value single test
 
@@ -354,8 +394,8 @@ practiced rather than met for the first time on the day.
 | 1 | `cookies.py` + a 20-line hardcoded POST to F1 | **E1 go/no-go gate** |
 | 2 | `parse.py` + fixtures + tests | `parse <url>` prints FormSpec |
 | 3 | `match.py`, `answers.toml`, `compile.py`, `dryrun.py` | URL → request bytes; run the cURL diff |
-| 4 | `classify.py` + E2 fixtures, `transport.py` warm pool | Two-script seam complete, usable by hand |
-| 5 | Calibration harness: E3–E8 | emits `classify.toml`, measured `profile.toml` |
+| 4 | `classify.py` + E2 fixtures, `transport.py` warm pool, **single-shot sender** | Two-script seam complete, usable by hand |
+| 5 | Calibration harness: E3–E9 | emits `classify.toml`, measured `profile.toml` |
 | 6 | `strategy.py` with the stop-condition table | driven by Phase 5 findings |
 | 7 | `intake.py` (stdin → clipboard → LAN), `tui.py`, `daemon.py` | the daemon |
 | 8 | Rehearsals | — |
@@ -364,9 +404,26 @@ practiced rather than met for the first time on the day.
 fundamentally and everything after Phase 1 is wasted. Build nothing past it
 until E1 passes.
 
-**Minimum shippable version is Phases 1–4**: paste a URL in a shell, get a
-submission in one to two seconds including typing. Phases 5–8 make it faster and
-safer, not functional.
+**Phase 4's sender fires exactly once.** One POST, classify, print the outcome,
+stop. It contains no loop and no resend path, so it cannot double-submit — the
+safety is structural, not logical, which matters because at Phase 4 no
+calibration has run and there is nothing on which to base correct retry
+behavior. `strategy.py` in Phase 6 replaces it with measured retry discipline.
+Until then, a timed-out send is treated as a loss and handed to the browser.
+
+**Phases 1–4 are the first usable version.** Paste a URL in a shell, get a
+submission in roughly one to two seconds including typing. It is competitive on
+its own, and it is what to fall back to if later phases are incomplete when the
+event arrives.
+
+Its sender fires exactly once (see Phase 4 below), so it is safe by construction
+rather than by logic. What Phases 5–8 add is speed and the ability to *recover*:
+without `strategy.py`, a timed-out send is simply a loss, because nothing is
+allowed to investigate or resend. That is an acceptable trade for a version with
+no measurements behind it, but it is a real limitation, not a rough edge.
+
+The event date is unknown, so there is no deadline to plan against. Build in
+phase order and stop wherever you are; every phase boundary is a usable state.
 
 ## Out of scope
 
