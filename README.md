@@ -33,14 +33,21 @@ That is why the setup below is about Chrome, not about pasting a token.
    python3 -c "from fastform import cookies; [print(f'{p.name}: {e}') for p,e in cookies.resolve_accounts()]"
    ```
 
-   Then pin one in `config/profile.toml`:
+   Then create your local config from the template and pin one:
+
+   ```bash
+   cp config/profile.toml.example config/profile.toml
+   ```
 
    ```toml
+   # config/profile.toml
    [chrome]
    profile = "Profile 1"
    ```
 
-   (Or pass `--profile "Profile 1"` on the command line to override it.)
+   `config/profile.toml` is gitignored, so your choice stays on your machine —
+   profile names differ per machine and must not be shared. (Or pass
+   `--profile "Profile 1"` on the command line to override it, and skip the file.)
 
 3. **Put your answers in `config/answers.toml`.** Each entry matches a question
    by text and supplies a value:

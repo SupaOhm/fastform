@@ -1,0 +1,26 @@
+# Runtime configuration.  Copy this file to `config/profile.toml` and edit it:
+#
+#   cp config/profile.toml.example config/profile.toml
+#
+# `config/profile.toml` is gitignored, so your machine-specific choice stays
+# local and is never committed.
+
+[chrome]
+# Which Chrome profile's cookies to submit with. REQUIRED before any real run —
+# the tool refuses to guess, because picking the wrong profile submits as the
+# wrong person. Leave unset until you know which Google account competes.
+#
+# To see the choices on your machine, run:
+#   python3 -c "from fastform import cookies; [print(f'{p.name}: {e}') for p,e in cookies.resolve_accounts()]"
+#
+# That prints each Chrome profile with the account it is signed into — the
+# profile names are yours, not shared, and differ from machine to machine
+# (you may have only "Default", or "Profile 1", "Profile 3", ...). Pick the one
+# signed into the competing account and set it below:
+#   profile = "Profile 1"
+#
+# Signed into none of them? Sign the account into any Chrome profile first, then
+# re-run the command above — a freshly signed-in profile shows up there and can
+# be pinned like any other.
+
+# profile =
