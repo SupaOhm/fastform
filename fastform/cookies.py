@@ -5,8 +5,14 @@ store: decryption needs AES (a dependency), and Google session cookies last
 months. See the plan's Scope Note.
 """
 
+import hashlib
 import http.client
 import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 USER_AGENT = (
@@ -61,3 +67,145 @@ def verify(cookie_header: str) -> tuple[bool, str | None]:
 
     match = _EMAIL_RE.search(body.decode("utf-8", "replace"))
     return True, match.group(0) if match else None
+
+
+#: Chrome's macOS cookie encryption, all constants fixed by Chromium itself.
+_SALT = b"saltysalt"
+_ITERATIONS = 1003
+_KEY_LENGTH = 16
+_IV = b" " * 16
+_ENCRYPTED_PREFIXES = (b"v10", b"v11")
+
+#: Only these host_keys are sent to docs.google.com. Filtering here matters:
+#: each value costs one openssl fork, and this cuts ~91 cookies down to ~24.
+_GOOGLE_HOSTS = (".google.com", "docs.google.com", ".docs.google.com")
+
+CHROME_ROOT = Path.home() / "Library/Application Support/Google/Chrome"
+
+
+class ChromeCookieError(Exception):
+    """Chrome's cookie store could not be read or decrypted."""
+
+
+@dataclass
+class ChromeProfile:
+    name: str
+    path: Path
+    google_cookies: int
+
+
+def keychain_secret() -> str:
+    """Chrome's encryption password, stored in the login Keychain.
+
+    macOS may prompt for permission the first time. That prompt is the reason
+    this is worth doing well before the event rather than during it.
+    """
+    proc = subprocess.run(
+        ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        raise ChromeCookieError(
+            f"could not read Chrome Safe Storage from Keychain: {proc.stderr.strip()}"
+        )
+    return proc.stdout.strip()
+
+
+def derive_key(secret: str) -> bytes:
+    return hashlib.pbkdf2_hmac(
+        "sha1", secret.encode(), _SALT, _ITERATIONS, _KEY_LENGTH
+    )
+
+
+def decrypt_value(blob: bytes, key: bytes) -> str | None:
+    """Decrypt one cookie value. Returns None for anything not v10/v11.
+
+    Python has no stdlib AES, so this shells out to openssl rather than taking
+    a dependency. -nopad is required because we strip PKCS7 ourselves; letting
+    openssl do it makes a wrong key raise instead of returning garbage.
+    """
+    if not blob or blob[:3] not in _ENCRYPTED_PREFIXES:
+        return None
+    proc = subprocess.run(
+        ["openssl", "enc", "-d", "-aes-128-cbc",
+         "-K", key.hex(), "-iv", _IV.hex(), "-nopad"],
+        input=blob[3:], capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    out = proc.stdout
+    pad = out[-1]
+    if 1 <= pad <= 16:
+        out = out[:-pad]
+    # Chrome >= v24 prefixes 32 bytes of domain hash before the value.
+    if len(out) > 32 and not re.fullmatch(rb"[\x20-\x7e]*", out[:32]):
+        out = out[32:]
+    return out.decode("utf-8", "replace")
+
+
+def _read_cookies(db_path: Path) -> list[tuple[str, bytes]]:
+    """Copy first — Chrome holds a lock on the live database."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "Cookies"
+        shutil.copy(db_path, copy)
+        con = sqlite3.connect(copy)
+        try:
+            placeholders = ",".join("?" * len(_GOOGLE_HOSTS))
+            return con.execute(
+                f"SELECT name, encrypted_value FROM cookies "
+                f"WHERE host_key IN ({placeholders})", _GOOGLE_HOSTS
+            ).fetchall()
+        finally:
+            con.close()
+
+
+def list_profiles(root: Path | None = None) -> list[ChromeProfile]:
+    """Every Chrome profile holding Google cookies, most cookies first.
+
+    Profiles matter: a machine can have several signed into different accounts,
+    and the wrong one submits as the wrong person.
+    """
+    root = root or CHROME_ROOT
+    if not root.is_dir():
+        return []
+    found = []
+    for child in sorted(root.iterdir()):
+        db = child / "Cookies"
+        if not db.is_file():
+            continue
+        try:
+            count = len(_read_cookies(db))
+        except (sqlite3.Error, OSError):
+            continue
+        if count:
+            found.append(ChromeProfile(child.name, child, count))
+    return sorted(found, key=lambda p: -p.google_cookies)
+
+
+def cookie_header_from_chrome(profile: str | None = None) -> str:
+    """Build a Cookie header from Chrome's live store.
+
+    Read at call time, never cached: Chrome rotates __Secure-1PSIDTS
+    continuously, and a header captured twenty minutes ago no longer
+    authenticates anywhere on Google.
+    """
+    profiles = list_profiles()
+    if not profiles:
+        raise ChromeCookieError(f"no Chrome profile with Google cookies under {CHROME_ROOT}")
+    if profile:
+        chosen = next((p for p in profiles if p.name == profile), None)
+        if chosen is None:
+            names = ", ".join(p.name for p in profiles)
+            raise ChromeCookieError(f"no profile named {profile!r}; found: {names}")
+    else:
+        chosen = profiles[0]
+
+    key = derive_key(keychain_secret())
+    jar: dict[str, str] = {}
+    for name, blob in _read_cookies(chosen.path / "Cookies"):
+        value = decrypt_value(blob, key)
+        if value is not None:
+            jar.setdefault(name, value)
+    if not jar:
+        raise ChromeCookieError(f"decrypted no cookies from profile {chosen.name!r}")
+    return "; ".join(f"{k}={v}" for k, v in jar.items())

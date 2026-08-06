@@ -1,3 +1,5 @@
+import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -113,6 +115,82 @@ class TestVerify(unittest.TestCase):
         conn = self._patch_connection(200, body=b"no email here")
         cookies.verify("SID=abc")
         conn.close.assert_called_once()
+
+
+class TestDeriveKey(unittest.TestCase):
+    def test_key_is_16_bytes(self):
+        self.assertEqual(len(cookies.derive_key("abc")), 16)
+
+    def test_deterministic(self):
+        self.assertEqual(cookies.derive_key("abc"), cookies.derive_key("abc"))
+
+    def test_differs_per_secret(self):
+        self.assertNotEqual(cookies.derive_key("abc"), cookies.derive_key("abd"))
+
+
+class TestDecryptValue(unittest.TestCase):
+    """Round-trip against openssl so the test proves the real cipher path."""
+
+    KEY = cookies.derive_key("test-secret")
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self.KEY.hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def test_round_trip(self):
+        blob = self._encrypt(b"SID=hello-world")
+        self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=hello-world")
+
+    def test_unencrypted_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"plaintext", self.KEY))
+
+    def test_empty_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"", self.KEY))
+
+    def test_wrong_key_does_not_raise(self):
+        blob = self._encrypt(b"SID=hello-world")
+        other = cookies.derive_key("different")
+        result = cookies.decrypt_value(blob, other)
+        self.assertNotEqual(result, "SID=hello-world")
+
+
+class TestListProfiles(unittest.TestCase):
+    def _profile_dir(self, name, rows):
+        root = Path(tempfile.mkdtemp())
+        prof = root / name
+        prof.mkdir()
+        con = sqlite3.connect(prof / "Cookies")
+        con.execute(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB)"
+        )
+        con.executemany("INSERT INTO cookies VALUES (?,?,?)", rows)
+        con.commit()
+        con.close()
+        return root
+
+    def test_counts_google_cookies(self):
+        root = self._profile_dir(
+            "Profile 1",
+            [(".google.com", "SID", b"v10x"), ("example.com", "other", b"v10y")],
+        )
+        profiles = cookies.list_profiles(root)
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].name, "Profile 1")
+        self.assertEqual(profiles[0].google_cookies, 1)
+
+    def test_skips_profiles_without_a_cookie_db(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "Profile 9").mkdir()
+        self.assertEqual(cookies.list_profiles(root), [])
+
+    def test_missing_root_returns_empty(self):
+        self.assertEqual(
+            cookies.list_profiles(Path(tempfile.mkdtemp()) / "nope"), []
+        )
 
 
 if __name__ == "__main__":
