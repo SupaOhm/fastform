@@ -76,6 +76,17 @@ def status_histogram(samples) -> dict:
     return dict(Counter(s.status for s in samples))
 
 
+def redirect_destinations(samples) -> dict:
+    """Count where redirect responses pointed, keyed by Location."""
+    return dict(
+        Counter(
+            s.location or "(no Location)"
+            for s in samples
+            if s.status in REDIRECTS
+        )
+    )
+
+
 def verdict(hard, soft, first_hard_ms, interval, duration) -> str:
     if hard:
         secs = (first_hard_ms or 0) / 1000
@@ -100,6 +111,13 @@ def render_report(url, account, samples, interval, duration) -> str:
         f"  {url}  (account {account!r})",
         "",
         f"status    {status_line}",
+    ]
+    redirs = redirect_destinations(samples)
+    if redirs:
+        lines.append(
+            "redirect  " + " · ".join(f"{n}x {loc}" for loc, n in redirs.items())
+        )
+    lines += [
         f"latency   p50 {lat['p50']:.0f}ms · p95 {lat['p95']:.0f}ms · max {lat['max']:.0f}ms",
         f"throttle  {len(hard)} hard"
         + (f" (first at request #{hard[0].index + 1})" if hard else "")
