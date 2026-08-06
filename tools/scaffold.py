@@ -102,3 +102,36 @@ def refuse_existing(path, force: bool) -> bool:
     """True if writing must be refused: a non-empty file exists and not --force."""
     p = Path(path)
     return p.exists() and p.stat().st_size > 0 and not force
+
+
+def fill_interactively(questions, *, input_fn=input, print_fn=print) -> dict:
+    """Prompt for each answerable question; return {entry_id: value}.
+
+    Choice questions validate against their options (via match._resolve_choice)
+    and re-prompt on a miss. An empty answer re-prompts if required, or is
+    skipped if optional. Blockers and section breaks are skipped.
+    """
+    values = {}
+    for q in questions:
+        if q.type == TYPE_SECTION:
+            continue
+        if q.type in BLOCKER_TYPES:
+            print_fn(f"(skipped — {type_label(q.type)} can't be submitted directly): {q.text}")
+            continue
+        label = q.text + (f" [{' / '.join(q.options)}]" if q.options else "")
+        while True:
+            raw = input_fn(f"{label}: ").strip()
+            if not raw:
+                if q.required:
+                    print_fn("  required — please answer.")
+                    continue
+                break  # optional, left blank
+            if q.type in CHOICE_TYPES and q.options:
+                resolved = match._resolve_choice(raw, q.options)
+                if resolved is None:
+                    print_fn(f"  not one of: {', '.join(q.options)}")
+                    continue
+                raw = resolved
+            values[q.entry_id] = raw
+            break
+    return values

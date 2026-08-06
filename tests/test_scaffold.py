@@ -85,5 +85,64 @@ class TestRefuseExisting(unittest.TestCase):
             self.assertFalse(scaffold.refuse_existing(empty, force=False))
 
 
+class TestFillInteractively(unittest.TestCase):
+    def _questions(self):
+        return spec("f3-viewform.html").questions
+
+    def test_freetext_and_valid_choice(self):
+        # Answers in question order; 'Bangkok' is a valid city option.
+        answers = iter([
+            "Jane Doe",      # full name (required short)
+            "hi there",      # tell us about yourself (optional paragraph)
+            "Bangkok",       # which city (required multiple choice)
+            "Medium",        # pick your sizes (optional checkboxes)
+            "Design",        # choose a department (required dropdown)
+            "4",             # rate confidence (required linear scale, options 1-5)
+            "2026-08-06",    # preferred date (optional)
+            "17:59",         # preferred time (optional)
+        ])
+        values = scaffold.fill_interactively(
+            self._questions(), input_fn=lambda _p: next(answers), print_fn=lambda *_: None
+        )
+        self.assertEqual(values["111"], "Jane Doe")
+        self.assertEqual(values["221"], "Bangkok")
+        self.assertEqual(values["223"], "Design")
+
+    def test_invalid_choice_reprompts(self):
+        # 'Tokyo' is not a city option -> re-ask; then 'Phuket' is accepted.
+        answers = iter([
+            "Jane Doe", "", "Tokyo", "Phuket", "", "Small", "3", "", "",
+        ])
+        printed = []
+        values = scaffold.fill_interactively(
+            [q for q in self._questions() if q.entry_id in ("111", "221")],
+            input_fn=lambda _p: next(answers),
+            print_fn=printed.append,
+        )
+        self.assertEqual(values["221"], "Phuket")
+        self.assertTrue(any("not one of" in m for m in printed))
+
+    def test_empty_required_reprompts_optional_skipped(self):
+        # full name (required) empty then filled; paragraph (optional) empty skipped.
+        answers = iter(["", "Finally", ""])
+        qs = [q for q in self._questions() if q.entry_id in ("111", "112")]
+        printed = []
+        values = scaffold.fill_interactively(
+            qs, input_fn=lambda _p: next(answers), print_fn=printed.append
+        )
+        self.assertEqual(values["111"], "Finally")
+        self.assertNotIn("112", values)  # optional left blank -> not written
+
+    def test_blocker_skipped_with_notice(self):
+        qs = spec("f4-viewform.html").questions  # has a file-upload blocker (413)
+        answers = iter(["123", "a@b.com"])
+        printed = []
+        values = scaffold.fill_interactively(
+            qs, input_fn=lambda _p: next(answers), print_fn=printed.append
+        )
+        self.assertNotIn("413", values)
+        self.assertTrue(any("skipped" in m for m in printed))
+
+
 if __name__ == "__main__":
     unittest.main()
