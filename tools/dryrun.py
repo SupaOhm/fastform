@@ -29,3 +29,15 @@ def redact_cookie(header_value: str) -> str:
     """
     count = len([c for c in header_value.split(";") if c.strip()])
     return f"<live session — {count} cookies, hidden>"
+
+
+def render_request(blob: compile_mod.RequestBlob) -> str:
+    """The request `fire` would POST, rendered for reading, Cookie redacted."""
+    lines = [f"POST {blob.path}"]
+    for name, value in blob.headers.items():
+        shown = redact_cookie(value) if name == "Cookie" else value
+        lines.append(f"  {name}: {shown}")
+    lines.append("")
+    lines.append(f"body ({len(blob.body.encode('utf-8'))} bytes):")
+    lines.append(f"  {blob.body}")
+    return "\n".join(lines)
