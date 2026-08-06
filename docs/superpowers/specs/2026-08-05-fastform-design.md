@@ -345,16 +345,25 @@ rather than guessed in config:
   re-validation shows the form has since closed — the organizer shut it to reset
   before the announced open. Because entry IDs are already in hand, POST-polling
   through the reopen saves the full round trip that `PRE_OPEN` cannot avoid.
-  Requires calibration (E4) confirming a closed-form POST is a no-op; without
-  that finding the mode is disabled and this case degrades to `PRE_OPEN`
-  behavior.
+
+  **Now high-risk, and off by default.** It was gated on a closed-form POST
+  being a no-op, which holds — a closed form answers 302 to `/closedform` and
+  records nothing. But it also implicitly assumed some server-side duplicate
+  protection, and measurement found none: every accepted POST appends a row. A
+  single missed stop, or one ambiguous timeout mid-poll, writes duplicate
+  entries. Enable only with `max_sends` of 2 or 3 and only after rehearsing the
+  stop path; otherwise this case degrades to `PRE_OPEN` and costs one round trip.
+
+  A further catch: `token` is per-page-load, so a POST-poll cannot reuse one
+  payload indefinitely. Token lifetime is unmeasured — treat it as a calibration
+  item before relying on this mode.
 
 Stop conditions:
 
 | Outcome | Action |
 |---|---|
 | `RECORDED` | Hard stop. No further sends under any circumstance. |
-| `ALREADY_RESPONDED` | Stop. Treated as success. |
+| `ALREADY_RESPONDED` | Stop. Treated as success. Measured absent on this form — retained only in case a differently configured form produces it. |
 | `REJECTED` | Stop. Payload is wrong; repeating will not help. Surface to gate. |
 | `CLOSED` | Keep polling — expected pre-open state. |
 | `AUTH_FAIL` | Stop loud, hand to browser. |
@@ -363,20 +372,38 @@ Stop conditions:
 
 Plus a hard `max_sends` cap and a wall-clock deadline, both config.
 
-**Timeout behavior branches on limit-to-one**, which `parse.py` already
-established, so `strategy` branches on fact rather than a config guess:
+**Timeout behaviour: resend, because nothing else is available.** This replaces
+an earlier design that was built on a mechanism which turns out not to exist.
 
-- **Limit-to-one ON** — GET-probe on a second warm socket. `ALREADY_RESPONDED`
-  means the send landed; stop. Anything else means it did not; resend.
-- **Limit-to-one OFF** — the probe cannot distinguish recorded from lost, because
-  there is no already-responded state to observe. Resend directly, up to
-  `max_sends`. A duplicate row is acceptable here: the organizer takes the
-  earliest qualifying response, so an extra row costs nothing while a lost
-  submission costs everything. Skipping the probe also saves a round trip.
+Three protections were assumed and all three were measured absent:
 
-`UNKNOWN` is deliberately more conservative than a timeout. A timeout means the
-send may not have landed; an unclassifiable response means it may well have, and
-we cannot tell what state we are in.
+| Assumed protection | Measured reality |
+|---|---|
+| `fbzx` deduplicates repeats | No. Three identical POSTs sharing one `fbzx`, `token` and `tag` produced three separate rows. |
+| "Limit to 1 response" blocks a second entry | No. With the setting on and prior responses from the same account, a direct POST appended a new row and changed nothing existing. |
+| `ALREADY_RESPONDED` is observable | No such state on either verb. The GET returns an ordinary form; the POST returns an ordinary confirmation. |
+
+So there is **no server-side idempotency of any kind**, and no signal that
+distinguishes "your send landed" from "your send was lost". The check-then-act
+policy this spec originally specified has nothing to check.
+
+Given that, on a timeout the choice is between a possible duplicate row and a
+possible missing submission. Resend, up to `max_sends`. In a first-three-wins
+race the organizer takes the earliest qualifying entry, so a duplicate costs
+approximately nothing while a lost submission costs everything.
+
+Two consequences worth stating plainly:
+
+- **The client is the only safeguard.** `RECORDED` must hard-stop the loop, and
+  that stop is enforced by nothing but our own code. A bug there produces real
+  duplicate entries.
+- **Duplicates are visible to the organizer.** Several identical rows under one
+  account may read as abuse even where the rules permit automation. Keep
+  `max_sends` low — 2 or 3, not 10.
+
+`UNKNOWN` remains more conservative than a timeout: a timeout means the send may
+not have landed, while an unclassifiable response means it may well have. Stop
+and surface it rather than resending blind.
 
 ### Jitter control
 
@@ -431,8 +458,11 @@ Each emits fixtures and populates config.
   validation-rejected, closed, already-responded, and dead-cookies. These become
   `classify.py`'s unit tests. Record status codes, redirects, and whether
   `FB_PUBLIC_LOAD_DATA_` reappears. Note locale strings without depending on them.
-- **E3 — overwrite semantics.** On F1, POST successfully then POST again: one
-  row or two, does the timestamp move? Repeat on F2. Gates optimistic mode.
+- **E3 — overwrite semantics.** ANSWERED. Three identical POSTs sharing one
+  `fbzx`/`token`/`tag` produced three rows; with "Limit to 1 response" on, a
+  direct POST still appended a row and altered nothing existing. There is no
+  server-side deduplication and no overwrite. Re-run only to check whether this
+  changes.
 - **E4 — is a closed-form POST a no-op?** Toggle a form closed, POST, reopen,
   verify nothing from the closed window appears. Optimistic polling is unsafe
   without this.
