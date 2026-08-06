@@ -354,6 +354,324 @@ git commit -m "Add cookie loading and freshness check"
 
 ---
 
+### Task 2b: Read cookies live from Chrome's cookie store
+
+**Files:**
+- Modify: `fastform/cookies.py`
+- Modify: `tests/test_cookies.py`
+
+**Interfaces:**
+- Consumes: nothing new.
+- Produces:
+  - `ChromeProfile` dataclass: `name: str`, `path: Path`, `google_cookies: int`
+  - `list_profiles() -> list[ChromeProfile]`
+  - `keychain_secret() -> str`
+  - `derive_key(secret: str) -> bytes`
+  - `decrypt_value(blob: bytes, key: bytes) -> str | None`
+  - `cookie_header_from_chrome(profile: str | None = None) -> str`
+  - `ChromeCookieError` exception
+  - existing `load()`, `verify()`, `USER_AGENT` stay as they are
+
+**Why this task exists.** Task 2 reads a Cookie header captured by hand. Measurement showed such a header authenticates for roughly seven minutes and is dead across all of Google within twenty: Chrome continuously rotates `__Secure-1PSIDTS`, and once it does, the captured value stops working. A static header cannot support a boot-time check hours early, cannot support `ARMED_HOLDING`, and barely supports a hand-run tool. `load()` survives only as a manual override.
+
+**Every mechanism below was verified end to end on this machine** — 91/91 Google cookies decrypted, and the resulting header authenticated against a real form. Zero Python dependencies.
+
+- Keychain secret: `security find-generic-password -w -s "Chrome Safe Storage"`
+- Key: `PBKDF2-HMAC-SHA1(secret, b"saltysalt", 1003, dklen=16)` — `hashlib`, stdlib
+- Cipher: AES-128-CBC, IV of sixteen spaces, values prefixed `v10`/`v11`. No stdlib AES, so shell out to `openssl enc -d -aes-128-cbc -K <hex> -iv <hex> -nopad`
+- Strip PKCS7 padding, then strip a 32-byte domain-hash prefix if present (newer Chrome adds one; detect by the first 32 bytes not being printable ASCII)
+- Chrome holds a lock on the live DB — copy it before opening
+- Filter `host_key IN ('.google.com', 'docs.google.com', '.docs.google.com')`; this machine had 91 Google cookies but only 24 relevant ones, and each decrypt is a subprocess fork, so filtering first roughly quarters the cost
+
+**Profiles matter.** This machine has two signed-in Chrome profiles on different Google accounts (`Profile 1` and `Profile 5`). Picking the wrong one submits as the wrong person. `list_profiles()` exists so the operator can see the choice.
+
+- [ ] **Step 1: Write the failing tests**
+
+Append to `tests/test_cookies.py`:
+
+```python
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from fastform import cookies
+
+
+class TestDeriveKey(unittest.TestCase):
+    def test_key_is_16_bytes(self):
+        self.assertEqual(len(cookies.derive_key("abc")), 16)
+
+    def test_deterministic(self):
+        self.assertEqual(cookies.derive_key("abc"), cookies.derive_key("abc"))
+
+    def test_differs_per_secret(self):
+        self.assertNotEqual(cookies.derive_key("abc"), cookies.derive_key("abd"))
+
+
+class TestDecryptValue(unittest.TestCase):
+    """Round-trip against openssl so the test proves the real cipher path."""
+
+    KEY = cookies.derive_key("test-secret")
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self.KEY.hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def test_round_trip(self):
+        blob = self._encrypt(b"SID=hello-world")
+        self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=hello-world")
+
+    def test_unencrypted_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"plaintext", self.KEY))
+
+    def test_empty_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"", self.KEY))
+
+    def test_wrong_key_does_not_raise(self):
+        blob = self._encrypt(b"SID=hello-world")
+        other = cookies.derive_key("different")
+        result = cookies.decrypt_value(blob, other)
+        self.assertNotEqual(result, "SID=hello-world")
+
+
+class TestListProfiles(unittest.TestCase):
+    def _profile_dir(self, name, rows):
+        root = Path(tempfile.mkdtemp())
+        prof = root / name
+        prof.mkdir()
+        con = sqlite3.connect(prof / "Cookies")
+        con.execute(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB)"
+        )
+        con.executemany("INSERT INTO cookies VALUES (?,?,?)", rows)
+        con.commit()
+        con.close()
+        return root
+
+    def test_counts_google_cookies(self):
+        root = self._profile_dir(
+            "Profile 1",
+            [(".google.com", "SID", b"v10x"), ("example.com", "other", b"v10y")],
+        )
+        profiles = cookies.list_profiles(root)
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].name, "Profile 1")
+        self.assertEqual(profiles[0].google_cookies, 1)
+
+    def test_skips_profiles_without_a_cookie_db(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "Profile 9").mkdir()
+        self.assertEqual(cookies.list_profiles(root), [])
+
+    def test_missing_root_returns_empty(self):
+        self.assertEqual(
+            cookies.list_profiles(Path(tempfile.mkdtemp()) / "nope"), []
+        )
+```
+
+- [ ] **Step 2: Run to verify they fail**
+
+```bash
+cd /Users/supa/projects/active/fastform
+python3 -m unittest tests.test_cookies -v
+```
+
+Expected: `AttributeError: module 'fastform.cookies' has no attribute 'derive_key'`
+
+- [ ] **Step 3: Write the implementation**
+
+Append to `fastform/cookies.py`:
+
+```python
+import hashlib
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+from dataclasses import dataclass
+
+#: Chrome's macOS cookie encryption, all constants fixed by Chromium itself.
+_SALT = b"saltysalt"
+_ITERATIONS = 1003
+_KEY_LENGTH = 16
+_IV = b" " * 16
+_ENCRYPTED_PREFIXES = (b"v10", b"v11")
+
+#: Only these host_keys are sent to docs.google.com. Filtering here matters:
+#: each value costs one openssl fork, and this cuts ~91 cookies down to ~24.
+_GOOGLE_HOSTS = (".google.com", "docs.google.com", ".docs.google.com")
+
+CHROME_ROOT = Path.home() / "Library/Application Support/Google/Chrome"
+
+
+class ChromeCookieError(Exception):
+    """Chrome's cookie store could not be read or decrypted."""
+
+
+@dataclass
+class ChromeProfile:
+    name: str
+    path: Path
+    google_cookies: int
+
+
+def keychain_secret() -> str:
+    """Chrome's encryption password, stored in the login Keychain.
+
+    macOS may prompt for permission the first time. That prompt is the reason
+    this is worth doing well before the event rather than during it.
+    """
+    proc = subprocess.run(
+        ["security", "find-generic-password", "-w", "-s", "Chrome Safe Storage"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        raise ChromeCookieError(
+            f"could not read Chrome Safe Storage from Keychain: {proc.stderr.strip()}"
+        )
+    return proc.stdout.strip()
+
+
+def derive_key(secret: str) -> bytes:
+    return hashlib.pbkdf2_hmac(
+        "sha1", secret.encode(), _SALT, _ITERATIONS, _KEY_LENGTH
+    )
+
+
+def decrypt_value(blob: bytes, key: bytes) -> str | None:
+    """Decrypt one cookie value. Returns None for anything not v10/v11.
+
+    Python has no stdlib AES, so this shells out to openssl rather than taking
+    a dependency. -nopad is required because we strip PKCS7 ourselves; letting
+    openssl do it makes a wrong key raise instead of returning garbage.
+    """
+    if not blob or blob[:3] not in _ENCRYPTED_PREFIXES:
+        return None
+    proc = subprocess.run(
+        ["openssl", "enc", "-d", "-aes-128-cbc",
+         "-K", key.hex(), "-iv", _IV.hex(), "-nopad"],
+        input=blob[3:], capture_output=True,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    out = proc.stdout
+    pad = out[-1]
+    if 1 <= pad <= 16:
+        out = out[:-pad]
+    # Chrome >= v24 prefixes 32 bytes of domain hash before the value.
+    if len(out) > 32 and not re.fullmatch(rb"[\x20-\x7e]*", out[:32]):
+        out = out[32:]
+    return out.decode("utf-8", "replace")
+
+
+def _read_cookies(db_path: Path) -> list[tuple[str, bytes]]:
+    """Copy first — Chrome holds a lock on the live database."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "Cookies"
+        shutil.copy(db_path, copy)
+        con = sqlite3.connect(copy)
+        try:
+            placeholders = ",".join("?" * len(_GOOGLE_HOSTS))
+            return con.execute(
+                f"SELECT name, encrypted_value FROM cookies "
+                f"WHERE host_key IN ({placeholders})", _GOOGLE_HOSTS
+            ).fetchall()
+        finally:
+            con.close()
+
+
+def list_profiles(root: Path | None = None) -> list[ChromeProfile]:
+    """Every Chrome profile holding Google cookies, most cookies first.
+
+    Profiles matter: a machine can have several signed into different accounts,
+    and the wrong one submits as the wrong person.
+    """
+    root = root or CHROME_ROOT
+    if not root.is_dir():
+        return []
+    found = []
+    for child in sorted(root.iterdir()):
+        db = child / "Cookies"
+        if not db.is_file():
+            continue
+        try:
+            count = len(_read_cookies(db))
+        except (sqlite3.Error, OSError):
+            continue
+        if count:
+            found.append(ChromeProfile(child.name, child, count))
+    return sorted(found, key=lambda p: -p.google_cookies)
+
+
+def cookie_header_from_chrome(profile: str | None = None) -> str:
+    """Build a Cookie header from Chrome's live store.
+
+    Read at call time, never cached: Chrome rotates __Secure-1PSIDTS
+    continuously, and a header captured twenty minutes ago no longer
+    authenticates anywhere on Google.
+    """
+    profiles = list_profiles()
+    if not profiles:
+        raise ChromeCookieError(f"no Chrome profile with Google cookies under {CHROME_ROOT}")
+    if profile:
+        chosen = next((p for p in profiles if p.name == profile), None)
+        if chosen is None:
+            names = ", ".join(p.name for p in profiles)
+            raise ChromeCookieError(f"no profile named {profile!r}; found: {names}")
+    else:
+        chosen = profiles[0]
+
+    key = derive_key(keychain_secret())
+    jar: dict[str, str] = {}
+    for name, blob in _read_cookies(chosen.path / "Cookies"):
+        value = decrypt_value(blob, key)
+        if value is not None:
+            jar.setdefault(name, value)
+    if not jar:
+        raise ChromeCookieError(f"decrypted no cookies from profile {chosen.name!r}")
+    return "; ".join(f"{k}={v}" for k, v in jar.items())
+```
+
+- [ ] **Step 4: Run the tests**
+
+```bash
+python3 -m unittest tests.test_cookies -v
+```
+
+Expected: all tests pass, old and new.
+
+- [ ] **Step 5: Verify against the real Chrome store**
+
+```bash
+python3 -c "
+from fastform import cookies
+for p in cookies.list_profiles():
+    print(f'{p.name:12} {p.google_cookies} google cookies')
+h = cookies.cookie_header_from_chrome()
+print(f'header: {len(h)} chars, {h.count(\"=\")} cookies')
+print('authenticates:', cookies.verify(h))
+"
+```
+
+Expected: at least one profile listed, a header of a couple of thousand characters, and `verify` returning `(True, ...)`.
+
+macOS may show a Keychain prompt on first run — approve it. That prompt is exactly why this must be exercised well before the event.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add fastform/cookies.py tests/test_cookies.py
+git commit -m "Read cookies live from Chrome's store"
+```
+
+---
+
 ### Task 3: E1 gate — prove a cookie-only POST records a response
 
 **Files:**
@@ -1897,50 +2215,66 @@ from fastform.classify import Outcome, classify
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
-# Captured in Task 9 Step 2. The first two are POST responses; the last two are
-# GET bodies, because a closed or already-responded form never renders far
-# enough to POST. classify() handles both, which is why this list is uniform.
-CASES = [
-    ("resp-success.bin", 200, None, Outcome.RECORDED),
-    ("resp-rejected.bin", 200, None, Outcome.REJECTED),
-    ("resp-already.bin", 200, None, Outcome.ALREADY_RESPONDED),
-    ("resp-closed.bin", 200, None, Outcome.CLOSED),
-]
+
+class TestClassifyRealFixtures(unittest.TestCase):
+    """Ground truth: bodies captured from real submissions to F1.
+
+    resp-success.bin is the case an earlier classifier got wrong (reported
+    REJECTED on a recorded submission), so it is the most important row here.
+    """
+
+    def test_success_is_recorded(self):
+        body = (FIXTURES / "resp-success.bin").read_bytes()
+        self.assertEqual(classify(200, None, body), Outcome.RECORDED)
+
+    def test_rejected_is_rejected(self):
+        body = (FIXTURES / "resp-rejected.bin").read_bytes()
+        self.assertEqual(classify(400, None, body), Outcome.REJECTED)
+
+    def test_closed_landing_page_is_closed(self):
+        body = (FIXTURES / "resp-closed.bin").read_bytes()
+        self.assertEqual(classify(200, None, body), Outcome.CLOSED)
 
 
-class TestClassifyFixtures(unittest.TestCase):
-    def test_each_fixture_maps_to_its_outcome(self):
-        for name, status, location, expected in CASES:
-            with self.subTest(fixture=name):
-                body = (FIXTURES / name).read_bytes()
-                self.assertEqual(classify(status, location, body), expected)
-
-
-class TestClassifyStructural(unittest.TestCase):
-    def test_redirect_to_accounts_is_auth_fail(self):
+class TestClassifyRedirects(unittest.TestCase):
+    def test_302_to_closedform_is_closed(self):
         self.assertEqual(
-            classify(302, "https://accounts.google.com/signin", b""),
+            classify(302, "https://docs.google.com/forms/u/0/d/e/X/closedform", b""),
+            Outcome.CLOSED,
+        )
+
+    def test_302_to_accounts_is_auth_fail(self):
+        self.assertEqual(
+            classify(302, "https://accounts.google.com/ServiceLogin", b""),
             Outcome.AUTH_FAIL,
         )
 
-    def test_signed_out_200_is_auth_fail_not_rejected(self):
-        """The regression this guards is the expensive one.
+    def test_other_redirect_is_unknown(self):
+        self.assertEqual(
+            classify(302, "https://docs.google.com/forms/d/e/X/viewform", b""),
+            Outcome.UNKNOWN,
+        )
 
-        Google serves a signed-out sign-in-required form as 200 with the full
-        question structure. Without the sign-in marker check this body reaches
-        the FB_PUBLIC_LOAD_DATA_ branch and reports REJECTED, sending the
-        operator to hunt a payload bug while the real problem is a dead cookie.
-        """
+
+class TestClassifyStructural(unittest.TestCase):
+    def test_signed_out_200_is_auth_fail_not_rejected(self):
+        # A signed-out sign-in-required form is served as 200 with the whole
+        # form. Without the sign-in check this reaches the form-element branch
+        # and reports REJECTED, sending the operator after a phantom payload bug.
         body = (
             b'<div data-sign-in-to-continue="true"></div>'
             b"<script>var FB_PUBLIC_LOAD_DATA_ = [];</script>"
+            b'<form action="https://docs.google.com/forms/d/e/X/formResponse">'
         )
         self.assertEqual(classify(200, None, body), Outcome.AUTH_FAIL)
 
-    def test_400_with_form_rerendered_is_rejected(self):
-        # Measured: a payload missing a required field returns 400, not 200.
-        body = b"<script>var FB_PUBLIC_LOAD_DATA_ = [];</script>"
-        self.assertEqual(classify(400, None, body), Outcome.REJECTED)
+    def test_form_element_on_200_is_rejected(self):
+        body = b'<form action="https://docs.google.com/forms/d/e/X/formResponse">'
+        self.assertEqual(classify(200, None, body), Outcome.REJECTED)
+
+    def test_terminal_page_without_markers_is_unknown(self):
+        # No form, but no recorded marker either: never guess RECORDED.
+        self.assertEqual(classify(200, None, b"<html>something else</html>"), Outcome.UNKNOWN)
 
     def test_server_error_is_unknown(self):
         self.assertEqual(classify(500, None, b"oops"), Outcome.UNKNOWN)
@@ -1958,40 +2292,44 @@ if __name__ == "__main__":
 Create `fastform/classify.py`:
 
 ```python
-"""Decide what a response means.
+"""Decide what a response means, from measured fixtures — not guesses.
 
-Structural signals first, language-dependent strings only as a fallback: these
-pages render in the account's UI language, so an English marker is not something
-to rely on. The markers below were derived from real fixtures — see
-tests/test_classify.py.
+Every rule here was derived from real captured responses (see fixtures/README).
+The signals are structural and locale-independent, which matters because the
+account under test renders Forms in Thai. An earlier version keyed on
+`FB_PUBLIC_LOAD_DATA_` reappearing and on `freebird*` CSS classes; both were
+wrong — the success page also carries `FB_PUBLIC_LOAD_DATA_`, and those classes
+do not exist in current markup. That mistake reported a recorded submission as
+REJECTED, which is the worst error available because it invites a retry.
 """
 
 from enum import Enum
+from urllib.parse import urlsplit
 
-#: Present whenever a live form is rendered. Its reappearance after a POST means
-#: the submission bounced and we are looking at the form again.
-FORM_DATA_MARKER = b"FB_PUBLIC_LOAD_DATA_"
+#: The actual <form ...> element. Present only when the form came back for
+#: another attempt, i.e. the submission did NOT record. This is the primary
+#: recorded-vs-rejected discriminator.
+FORM_ELEMENT = b"<form action"
 
-#: Present only when a sign-in-required form is viewed while signed out.
-#: Google serves that case as HTTP 200 with the full form structure rather than
-#: redirecting, so without this marker a dead cookie is misread as a payload
-#: rejection — the worst possible diagnosis to hand an operator mid-run.
+#: Present on a live/rejected form AND on the success confirmation page, so it
+#: proves nothing on its own. Used only to tell the closed page (which lacks it)
+#: apart from a followed-through confirmation.
+LOAD_DATA = b"FB_PUBLIC_LOAD_DATA_"
+
+#: Present only when a sign-in-required form is viewed signed out. Google serves
+#: that as HTTP 200 with the full form, never a redirect, so this must be checked
+#: before the form-element test or a dead cookie reads as REJECTED.
 SIGN_IN_MARKER = b'data-sign-in-to-continue="true"'
 
-#: Present on the "your response has been recorded" page.
-CONFIRM_MARKERS = (
-    b"freebirdFormviewerViewResponseConfirmationMessage",
-    b"freebirdFormviewerViewResponseConfirmContentContainer",
-)
+#: The closed-form landing page (reached via a 302 to /closedform).
+CLOSED_MARKER = b"closedform"
 
-#: Present when the form exists but is not accepting responses.
-CLOSED_MARKERS = (b"no longer accepting responses",)
-
-#: Present when limit-to-one has already been satisfied by this account.
-ALREADY_MARKERS = (
-    b"freebirdFormviewerViewResponsePreviouslyRespondedText",
-    b"already responded",
-)
+#: Positive confirmation signals. vHW8K is the structural wrapper class; the
+#: English phrase is a secondary check that, usefully, renders in English even
+#: on a Thai UI. RECORDED requires one of these, never mere absence of a form,
+#: so an unrecognised terminal page falls through to UNKNOWN rather than being
+#: mistaken for a success.
+RECORDED_MARKERS = (b"vHW8K", b"has been recorded")
 
 
 class Outcome(str, Enum):
@@ -2004,42 +2342,40 @@ class Outcome(str, Enum):
 
 
 def _has_any(body: bytes, markers) -> bool:
-    lowered = body.lower()
-    return any(marker.lower() in lowered for marker in markers)
+    return any(marker in body for marker in markers)
 
 
 def classify(status: int, location: str | None, body: bytes) -> Outcome:
+    # Redirects carry the signal before any body is read. A closed form 302s to
+    # /closedform; a dead session 302s to accounts.google.com.
     if status in (301, 302, 303, 307, 308):
-        if location and "accounts.google.com" in location:
+        loc = location or ""
+        if "accounts.google.com" in loc:
             return Outcome.AUTH_FAIL
+        if urlsplit(loc).path.endswith("/closedform"):
+            return Outcome.CLOSED
         return Outcome.UNKNOWN
 
     if not body:
         return Outcome.UNKNOWN
 
-    # Auth first. A signed-out response carries the full form structure, so any
-    # later check would claim it as a rejection.
+    # Signed-out sign-in-required form: HTTP 200 with the whole form present.
+    # Must precede the form-element test below.
     if SIGN_IN_MARKER in body:
         return Outcome.AUTH_FAIL
 
-    # A rejected submission comes back 400 with the form re-rendered — measured,
-    # not assumed. Status alone therefore cannot decide anything.
-    if status == 400 and FORM_DATA_MARKER in body:
-        return Outcome.REJECTED
-    if status not in (200, 400):
-        return Outcome.UNKNOWN
-
-    # Order matters. Confirmation is checked before "closed" because a success
-    # page also lacks FB_PUBLIC_LOAD_DATA_, and a loose closed-marker would
-    # otherwise swallow it.
-    if _has_any(body, ALREADY_MARKERS):
-        return Outcome.ALREADY_RESPONDED
-    if _has_any(body, CONFIRM_MARKERS):
-        return Outcome.RECORDED
-    if _has_any(body, CLOSED_MARKERS):
+    # The closed landing page, if a redirect was followed through to it.
+    if CLOSED_MARKER in body and LOAD_DATA not in body:
         return Outcome.CLOSED
-    if FORM_DATA_MARKER in body:
+
+    # A re-rendered form means the submission did not take. Measured rejects come
+    # back 400, but keying on the form element as well as the status is stronger.
+    if status == 400 or FORM_ELEMENT in body:
         return Outcome.REJECTED
+
+    # Terminal confirmation page: no form element, positive recorded marker.
+    if _has_any(body, RECORDED_MARKERS):
+        return Outcome.RECORDED
 
     return Outcome.UNKNOWN
 ```
