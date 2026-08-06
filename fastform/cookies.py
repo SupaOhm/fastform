@@ -1,8 +1,10 @@
-"""Load a Cookie header captured from Chrome DevTools and check it still authenticates.
+"""Google auth cookies: read them live from Chrome, or load a manual override.
 
-Cookies are captured by hand rather than decrypted out of Chrome's SQLite
-store: decryption needs AES (a dependency), and Google session cookies last
-months. See the plan's Scope Note.
+A Cookie header captured by hand dies within minutes — Chrome rotates
+`__Secure-1PSIDTS` continuously, and the snapshot stops authenticating once it
+does (measured: dead across all of Google within twenty minutes). So the real
+source is `cookie_header_from_chrome()`, which decrypts Chrome's live store at
+call time. `load()` remains only as a manual override for a hand-pasted header.
 """
 
 import hashlib
@@ -182,24 +184,7 @@ def list_profiles(root: Path | None = None) -> list[ChromeProfile]:
     return sorted(found, key=lambda p: -p.google_cookies)
 
 
-def cookie_header_from_chrome(profile: str | None = None) -> str:
-    """Build a Cookie header from Chrome's live store.
-
-    Read at call time, never cached: Chrome rotates __Secure-1PSIDTS
-    continuously, and a header captured twenty minutes ago no longer
-    authenticates anywhere on Google.
-    """
-    profiles = list_profiles()
-    if not profiles:
-        raise ChromeCookieError(f"no Chrome profile with Google cookies under {CHROME_ROOT}")
-    if profile:
-        chosen = next((p for p in profiles if p.name == profile), None)
-        if chosen is None:
-            names = ", ".join(p.name for p in profiles)
-            raise ChromeCookieError(f"no profile named {profile!r}; found: {names}")
-    else:
-        chosen = profiles[0]
-
+def _decrypt_profile(chosen: ChromeProfile) -> str:
     key = derive_key(keychain_secret())
     jar: dict[str, str] = {}
     for name, blob in _read_cookies(chosen.path / "Cookies"):
@@ -209,3 +194,44 @@ def cookie_header_from_chrome(profile: str | None = None) -> str:
     if not jar:
         raise ChromeCookieError(f"decrypted no cookies from profile {chosen.name!r}")
     return "; ".join(f"{k}={v}" for k, v in jar.items())
+
+
+def cookie_header_from_chrome(profile: str) -> str:
+    """Build a Cookie header from a named Chrome profile's live store.
+
+    `profile` is required, not optional. A machine can have several Chrome
+    profiles signed into different Google accounts, and cookie count — the only
+    thing distinguishing them without a network call — is not a basis for
+    choosing which identity submits. Pick with `resolve_accounts()` once, pin
+    the name in config, and pass it here.
+
+    Read at call time, never cached: Chrome rotates __Secure-1PSIDTS
+    continuously, and a header captured twenty minutes ago no longer
+    authenticates anywhere on Google.
+    """
+    profiles = list_profiles()
+    if not profiles:
+        raise ChromeCookieError(f"no Chrome profile with Google cookies under {CHROME_ROOT}")
+    chosen = next((p for p in profiles if p.name == profile), None)
+    if chosen is None:
+        names = ", ".join(p.name for p in profiles)
+        raise ChromeCookieError(f"no profile named {profile!r}; found: {names}")
+    return _decrypt_profile(chosen)
+
+
+def resolve_accounts(root: Path | None = None) -> list[tuple[ChromeProfile, str | None]]:
+    """Pair each profile with the Google account it is signed into.
+
+    A setup-time helper, not a hot-path call: it makes one authenticated GET per
+    profile. Cookie count tells the operator nothing about *which* account a
+    profile holds; this turns "Profile 6" into an email they can recognise. A
+    profile whose cookies no longer authenticate resolves to None.
+    """
+    resolved = []
+    for prof in list_profiles(root):
+        try:
+            _, email = verify(_decrypt_profile(prof))
+        except ChromeCookieError:
+            email = None
+        resolved.append((prof, email))
+    return resolved

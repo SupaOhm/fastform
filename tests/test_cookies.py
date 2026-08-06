@@ -193,5 +193,55 @@ class TestListProfiles(unittest.TestCase):
         )
 
 
+class TestDecryptDomainHashPrefix(unittest.TestCase):
+    """Newer Chrome prefixes the plaintext with 32 bytes of domain hash.
+
+    The reviewer flagged this branch as untested. A wrong strip corrupts every
+    cookie value while still looking plausible, so it is worth a real round-trip.
+    """
+
+    KEY = cookies.derive_key("hash-prefix-secret")
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self.KEY.hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def test_32_byte_binary_prefix_is_stripped(self):
+        # A real domain hash is 32 non-printable bytes ahead of the value.
+        prefix = bytes(range(32))
+        blob = self._encrypt(prefix + b"SID=value-after-hash")
+        self.assertEqual(
+            cookies.decrypt_value(blob, self.KEY), "SID=value-after-hash"
+        )
+
+    def test_short_printable_value_is_not_mistaken_for_a_prefix(self):
+        # A value under 32 bytes must survive intact — no prefix to strip.
+        blob = self._encrypt(b"SID=short")
+        self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=short")
+
+
+class TestCookieHeaderRequiresProfile(unittest.TestCase):
+    def test_profile_is_a_required_positional_argument(self):
+        with self.assertRaises(TypeError):
+            cookies.cookie_header_from_chrome()  # noqa - intentionally missing arg
+
+    def test_unknown_profile_raises_chrome_cookie_error(self):
+        real = cookies.list_profiles
+
+        def fake(root=None):
+            return [cookies.ChromeProfile("Profile 1", Path("/x"), 5)]
+
+        cookies.list_profiles = fake
+        try:
+            with self.assertRaises(cookies.ChromeCookieError):
+                cookies.cookie_header_from_chrome("Profile 99")
+        finally:
+            cookies.list_profiles = real
+
+
 if __name__ == "__main__":
     unittest.main()
