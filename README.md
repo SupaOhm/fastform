@@ -3,19 +3,31 @@
 Submits a Google Form fast, by POSTing directly to `formResponse` instead of
 driving a browser. A rendered fill takes 2–5s; the direct POST is ~300ms.
 
+Stdlib only, Python 3.11+ (developed on 3.14). macOS.
+
 - Design: `docs/superpowers/specs/2026-08-05-fastform-design.md`
 - Plan: `docs/superpowers/plans/2026-08-05-fastform-phases-0-4.md`
 
-Stdlib only, Python 3.11+ (developed on 3.14). macOS.
+## How it works
+
+A browser spends seconds rendering the form, running its scripts, and posting
+the result. fastform skips all of it: it fetches the form once, scrapes the few
+hidden fields the POST needs, and sends a single `formResponse` request over one
+warm connection — then reads the reply to decide what actually happened.
+
+The one thing it will not do is fake your session. Google rotates the Chrome
+session token every few minutes, so a copied cookie header is dead within
+minutes. fastform instead reads Chrome's own cookie store **live, at fire time**.
+That is why the setup below is about Chrome, not about pasting a token.
 
 ## Setup
 
-1. **Sign into Google in Chrome.** The tool reads cookies from Chrome's own
-   cookie store at run time — it does not use a captured header, because Chrome
-   rotates the session token every few minutes and a copied header dies fast.
+1. **Sign into Google in Chrome.** fastform reads your cookies straight from
+   Chrome when it runs — there is no token to copy and nothing to keep fresh.
 
 2. **Choose which Chrome profile submits.** A machine can have several profiles
-   on different accounts, and the tool refuses to guess. List them:
+   on different accounts, and the tool refuses to guess — the wrong profile
+   submits as the wrong person. List what you have:
 
    ```bash
    python3 -c "from fastform import cookies; [print(f'{p.name}: {e}') for p,e in cookies.resolve_accounts()]"
@@ -28,7 +40,7 @@ Stdlib only, Python 3.11+ (developed on 3.14). macOS.
    profile = "Profile 1"
    ```
 
-   (Or pass `--profile "Profile 1"` on the command line.)
+   (Or pass `--profile "Profile 1"` on the command line to override it.)
 
 3. **Put your answers in `config/answers.toml`.** Each entry matches a question
    by text and supplies a value:
@@ -40,23 +52,32 @@ Stdlib only, Python 3.11+ (developed on 3.14). macOS.
    ```
 
 On first run macOS may prompt to let the tool read "Chrome Safe Storage" from
-the Keychain — approve it, and do so well before you need to move fast.
+the Keychain. Approve it — and do so well before you need to move fast, so the
+prompt is not what slows you down at go-time.
 
 ## Use
-
-```bash
-# Build the request and print it, sending nothing:
-python3 tools/dryrun.py --url <viewform-url>
-
-# Fill and submit, exactly once:
-python3 -m fastform.fire --url <viewform-url>
-```
 
 Pass the full `https://docs.google.com/forms/d/e/.../viewform` URL. Shortened
 `forms.gle` links are not resolved yet.
 
-`fire` submits **once** and never retries — there is no server-side duplicate
-protection, so the single send is deliberate. Exit codes:
+**Dry run first — build the request and print it, sending nothing:**
+
+```bash
+python3 tools/dryrun.py --url <viewform-url>
+```
+
+Use this to confirm your answers match the form's questions before it counts.
+It exercises the whole pipeline except the send.
+
+**Fire — fill and submit, exactly once:**
+
+```bash
+python3 -m fastform.fire --url <viewform-url>
+```
+
+`fire` submits **once** and never retries (see [Safety](#safety)). It prints the
+outcome, the HTTP status, the elapsed time, and which account it submitted as,
+then exits with one of these codes:
 
 | Code | Meaning |
 |------|---------|
@@ -75,8 +96,24 @@ protection, so the single send is deliberate. Exit codes:
 python3 -m unittest discover -s tests -v
 ```
 
-No network: the transport tests use a local server, and everything else runs
-against committed fixtures.
+No network: the transport tests run against a local server, and everything else
+runs against committed fixtures.
+
+## Safety
+
+fastform is built around one hard fact: **Google Forms has no server-side
+duplicate protection.** A "limit to 1 response" setting does not bind a direct
+POST, and there is no already-responded state — every accepted POST appends a
+row. Three invariants follow from that:
+
+- **One send, no retry.** `fire` sends exactly once. The client's `RECORDED`
+  result is the *only* thing preventing a duplicate row, so there is no
+  automatic resend anywhere in the tool.
+- **The Chrome profile is required.** Unset, `fire` lists your accounts and
+  exits without sending, rather than guess which account should submit.
+- **Uncertain means uncertain.** A network error mid-submit reports code 5
+  (undetermined) and tells you to check the response sheet — it never resends,
+  because a false retry is the worst outcome.
 
 ## Status
 
