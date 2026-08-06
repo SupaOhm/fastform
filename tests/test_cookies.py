@@ -1,0 +1,247 @@
+import sqlite3
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastform import cookies
+
+
+class TestLoad(unittest.TestCase):
+    def _write(self, text):
+        tmp = Path(tempfile.mkdtemp()) / "cookies.txt"
+        tmp.write_text(text, encoding="utf-8")
+        return tmp
+
+    def test_returns_bare_value(self):
+        path = self._write("SID=abc; HSID=def\n")
+        self.assertEqual(cookies.load(path), "SID=abc; HSID=def")
+
+    def test_strips_cookie_prefix(self):
+        path = self._write("Cookie: SID=abc; HSID=def")
+        self.assertEqual(cookies.load(path), "SID=abc; HSID=def")
+
+    def test_strips_lowercase_prefix(self):
+        path = self._write("cookie: SID=abc")
+        self.assertEqual(cookies.load(path), "SID=abc")
+
+    def test_empty_file_raises(self):
+        path = self._write("   \n")
+        with self.assertRaises(ValueError):
+            cookies.load(path)
+
+    def test_missing_file_raises(self):
+        path = Path(tempfile.mkdtemp()) / "nope.txt"
+        with self.assertRaises(FileNotFoundError):
+            cookies.load(path)
+
+
+def _fake_connection(status, location=None, body=b""):
+    """Build a stand-in for http.client.HTTPSConnection's instance.
+
+    Mimics the subset of the interface verify() touches: request(),
+    getresponse() (returning an object with .status, .getheader(), and
+    .read()), and close().
+    """
+    response = MagicMock()
+    response.status = status
+    response.getheader.side_effect = (
+        lambda name, default=None: location if name == "Location" else default
+    )
+    response.read.return_value = body
+
+    conn = MagicMock()
+    conn.getresponse.return_value = response
+    return conn
+
+
+class TestVerify(unittest.TestCase):
+    def _patch_connection(self, status, location=None, body=b""):
+        """Patch http.client.HTTPSConnection as seen from fastform.cookies
+        so verify() can never open a real socket, and return the fake
+        connection instance it will receive.
+        """
+        conn = _fake_connection(status, location, body)
+        patcher = patch(
+            "fastform.cookies.http.client.HTTPSConnection", return_value=conn
+        )
+        self.addCleanup(patcher.stop)
+        patcher.start()
+        return conn
+
+    def test_200_with_email_is_signed_in(self):
+        self._patch_connection(200, body=b"Signed in as jane.doe@example.com today")
+        signed_in, email = cookies.verify("SID=abc")
+        self.assertTrue(signed_in)
+        self.assertEqual(email, "jane.doe@example.com")
+
+    def test_200_without_email_is_signed_in_with_none(self):
+        self._patch_connection(200, body=b"<html>no email on this page</html>")
+        signed_in, email = cookies.verify("SID=abc")
+        self.assertTrue(signed_in)
+        self.assertIsNone(email)
+
+    def test_302_to_accounts_google_is_signed_out(self):
+        self._patch_connection(
+            302, location="https://accounts.google.com/ServiceLogin", body=b""
+        )
+        signed_in, email = cookies.verify("SID=abc")
+        self.assertFalse(signed_in)
+        self.assertIsNone(email)
+
+    def test_302_to_other_location_is_also_signed_out(self):
+        # verify() only special-cases redirects whose Location contains
+        # accounts.google.com. A redirect anywhere else does not match that
+        # branch, but it still isn't status 200, so it falls through to the
+        # generic "status != 200" check and is reported as signed out --
+        # not because the redirect target was actually inspected.
+        self._patch_connection(
+            302,
+            location="https://docs.google.com/forms/u/0/somewhere-else",
+            body=b"",
+        )
+        signed_in, email = cookies.verify("SID=abc")
+        self.assertFalse(signed_in)
+        self.assertIsNone(email)
+
+    def test_non_200_non_redirect_status_is_signed_out(self):
+        self._patch_connection(500, body=b"Internal Server Error")
+        signed_in, email = cookies.verify("SID=abc")
+        self.assertFalse(signed_in)
+        self.assertIsNone(email)
+
+    def test_connection_is_closed(self):
+        conn = self._patch_connection(200, body=b"no email here")
+        cookies.verify("SID=abc")
+        conn.close.assert_called_once()
+
+
+class TestDeriveKey(unittest.TestCase):
+    def test_key_is_16_bytes(self):
+        self.assertEqual(len(cookies.derive_key("abc")), 16)
+
+    def test_deterministic(self):
+        self.assertEqual(cookies.derive_key("abc"), cookies.derive_key("abc"))
+
+    def test_differs_per_secret(self):
+        self.assertNotEqual(cookies.derive_key("abc"), cookies.derive_key("abd"))
+
+
+class TestDecryptValue(unittest.TestCase):
+    """Round-trip against openssl so the test proves the real cipher path."""
+
+    KEY = cookies.derive_key("test-secret")
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self.KEY.hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def test_round_trip(self):
+        blob = self._encrypt(b"SID=hello-world")
+        self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=hello-world")
+
+    def test_unencrypted_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"plaintext", self.KEY))
+
+    def test_empty_blob_returns_none(self):
+        self.assertIsNone(cookies.decrypt_value(b"", self.KEY))
+
+    def test_wrong_key_does_not_raise(self):
+        blob = self._encrypt(b"SID=hello-world")
+        other = cookies.derive_key("different")
+        result = cookies.decrypt_value(blob, other)
+        self.assertNotEqual(result, "SID=hello-world")
+
+
+class TestListProfiles(unittest.TestCase):
+    def _profile_dir(self, name, rows):
+        root = Path(tempfile.mkdtemp())
+        prof = root / name
+        prof.mkdir()
+        con = sqlite3.connect(prof / "Cookies")
+        con.execute(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB)"
+        )
+        con.executemany("INSERT INTO cookies VALUES (?,?,?)", rows)
+        con.commit()
+        con.close()
+        return root
+
+    def test_counts_google_cookies(self):
+        root = self._profile_dir(
+            "Profile 1",
+            [(".google.com", "SID", b"v10x"), ("example.com", "other", b"v10y")],
+        )
+        profiles = cookies.list_profiles(root)
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0].name, "Profile 1")
+        self.assertEqual(profiles[0].google_cookies, 1)
+
+    def test_skips_profiles_without_a_cookie_db(self):
+        root = Path(tempfile.mkdtemp())
+        (root / "Profile 9").mkdir()
+        self.assertEqual(cookies.list_profiles(root), [])
+
+    def test_missing_root_returns_empty(self):
+        self.assertEqual(
+            cookies.list_profiles(Path(tempfile.mkdtemp()) / "nope"), []
+        )
+
+
+class TestDecryptDomainHashPrefix(unittest.TestCase):
+    """Newer Chrome prefixes the plaintext with 32 bytes of domain hash.
+
+    The reviewer flagged this branch as untested. A wrong strip corrupts every
+    cookie value while still looking plausible, so it is worth a real round-trip.
+    """
+
+    KEY = cookies.derive_key("hash-prefix-secret")
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self.KEY.hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def test_32_byte_binary_prefix_is_stripped(self):
+        # A real domain hash is 32 non-printable bytes ahead of the value.
+        prefix = bytes(range(32))
+        blob = self._encrypt(prefix + b"SID=value-after-hash")
+        self.assertEqual(
+            cookies.decrypt_value(blob, self.KEY), "SID=value-after-hash"
+        )
+
+    def test_short_printable_value_is_not_mistaken_for_a_prefix(self):
+        # A value under 32 bytes must survive intact — no prefix to strip.
+        blob = self._encrypt(b"SID=short")
+        self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=short")
+
+
+class TestCookieHeaderRequiresProfile(unittest.TestCase):
+    def test_profile_is_a_required_positional_argument(self):
+        with self.assertRaises(TypeError):
+            cookies.cookie_header_from_chrome()  # noqa - intentionally missing arg
+
+    def test_unknown_profile_raises_chrome_cookie_error(self):
+        real = cookies.list_profiles
+
+        def fake(root=None):
+            return [cookies.ChromeProfile("Profile 1", Path("/x"), 5)]
+
+        cookies.list_profiles = fake
+        try:
+            with self.assertRaises(cookies.ChromeCookieError):
+                cookies.cookie_header_from_chrome("Profile 99")
+        finally:
+            cookies.list_profiles = real
+
+
+if __name__ == "__main__":
+    unittest.main()
