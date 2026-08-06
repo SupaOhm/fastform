@@ -75,6 +75,18 @@ Pass either the full `https://docs.google.com/forms/d/e/.../viewform` URL or a
 shortened `https://forms.gle/…` link — short links are resolved automatically,
 and the resolved target is printed before anything counts.
 
+**The whole flow, start to finish:**
+
+```bash
+python3 tools/scaffold.py -u <url>              # 1. write answers.toml from the form
+python3 tools/dryrun.py   -u <url>              # 2. confirm the request — sends nothing
+python3 tools/probe.py    -u <url>              # 3. (before a race) check throttling
+python3 -m fastform.race  -u <url> -t 17:59:30  # 4a. fire at a scheduled time
+python3 -m fastform.fire  -u <url>              # 4b. or fire once, right now
+```
+
+Each step is detailed below.
+
 **Dry run first — build the request and print it, sending nothing:**
 
 ```bash
