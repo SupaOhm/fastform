@@ -74,8 +74,8 @@ def open_in_browser(url: str) -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="fastform.fire")
-    ap.add_argument("--url", required=True)
-    ap.add_argument("--profile", help="Chrome profile name; overrides config/profile.toml")
+    ap.add_argument("-u", "--url", required=True)
+    ap.add_argument("-p", "--profile", help="Chrome profile name; overrides config/profile.toml")
     ap.add_argument(
         "--no-browser", action="store_true", help="skip opening the fallback tab"
     )

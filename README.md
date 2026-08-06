@@ -90,6 +90,35 @@ then exits with one of these codes:
 | 6 | Gaps or blockers — nothing sent |
 | 7 | Config — no profile set, or cookies unreadable |
 
+(All three commands also accept the short flags `-u`/`--url` and `-p`/`--profile`.)
+
+**Race — fire at a scheduled time, polling until it lands:**
+
+For a contest where the form opens at an unknown instant, `race` pre-warms the
+connection ahead of time, then from the target moment polls until one submission
+is accepted, stopping the instant it records:
+
+```bash
+python3 -m fastform.race -u <viewform-url> -t 17:59:30
+```
+
+Because Google Forms has no server-side dedupe, an ambiguous timeout (`UNKNOWN`)
+cannot be resolved, so you choose the policy: `--on-unknown retry` (default)
+keeps trying, `--on-unknown stop` bails; `--max-attempts` (default 2) caps the
+total sends, so a duplicate is at most one extra row.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-t, --at` | (required) | target time today, `HH:MM:SS` |
+| `-l, --lead` | 30 | seconds before the target to pre-warm |
+| `-i, --interval` | 0.25 | seconds between attempts |
+| `-d, --deadline` | 60 | seconds after the target to keep trying |
+| `-k, --on-unknown` | `retry` | `retry` or `stop` |
+| `-n, --max-attempts` | 2 | cap on total sends (= max rows) |
+
+Same exit codes as `fire`. Timing is only as accurate as your Mac's clock — sync
+via NTP before a real race.
+
 ## Tests
 
 ```bash
@@ -106,9 +135,10 @@ duplicate protection.** A "limit to 1 response" setting does not bind a direct
 POST, and there is no already-responded state — every accepted POST appends a
 row. Three invariants follow from that:
 
-- **One send, no retry.** `fire` sends exactly once. The client's `RECORDED`
-  result is the *only* thing preventing a duplicate row, so there is no
-  automatic resend anywhere in the tool.
+- **`fire` sends once; `race` sends at most `--max-attempts` times.** The
+  client's `RECORDED` result is the *only* thing preventing a duplicate row, so
+  `fire` never resends, and `race` stops the instant a send records — and on an
+  ambiguous `UNKNOWN` too, unless you opt into `--on-unknown retry`.
 - **The Chrome profile is required.** Unset, `fire` lists your accounts and
   exits without sending, rather than guess which account should submit.
 - **Uncertain means uncertain.** A network error mid-submit reports code 5
@@ -119,5 +149,6 @@ row. Three invariants follow from that:
 
 Design Phases 0–4 complete: cookies, parse, match, compile, classify,
 transport, and the single-shot `fire` CLI, verified end to end against a real
-form. Not yet built: calibration (Phase 5), retry discipline (Phase 6), and the
-daemon with clipboard intake and the hold state (Phase 7).
+form — plus the `dryrun` preview tool and `race` scheduled-fire mode (bounded
+retry discipline). Not yet built: latency calibration (Phase 5) and the full
+daemon with clipboard intake and a persistent hold state.

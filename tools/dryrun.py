@@ -48,9 +48,9 @@ def main(argv=None) -> int:
         prog="tools/dryrun.py",
         description="Build the request fire would POST and print it, sending nothing.",
     )
-    ap.add_argument("--url", required=True)
+    ap.add_argument("-u", "--url", required=True)
     ap.add_argument(
-        "--profile", help="Chrome profile name; overrides config/profile.toml"
+        "-p", "--profile", help="Chrome profile name; overrides config/profile.toml"
     )
     ap.add_argument(
         "--force", action="store_true", help="preview even if required answers are missing"
