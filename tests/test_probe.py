@@ -84,5 +84,72 @@ class TestRenderReport(unittest.TestCase):
         self.assertIn("Profile 5", out)
 
 
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+
+class FakeResp:
+    def __init__(self, status=200, location=None, body=b"", elapsed_ms=100.0):
+        self.status = status
+        self.location = location
+        self.body = body
+        self.elapsed_ms = elapsed_ms
+
+
+class Clock:
+    """Advances a fixed step each call; one now() call per loop iteration."""
+
+    def __init__(self, step):
+        self.t = 0.0
+        self.step = step
+
+    def now(self):
+        t = self.t
+        self.t += self.step
+        return t
+
+
+class TestProbeLoop(unittest.TestCase):
+    def test_runs_until_duration_and_classifies(self):
+        responses = iter([
+            FakeResp(elapsed_ms=100),
+            FakeResp(elapsed_ms=100),
+            FakeResp(status=429, elapsed_ms=100),
+        ])
+        clock = Clock(step=1.0)
+        slept = []
+        samples = probe.probe_loop(
+            lambda: next(responses),
+            clock.now,
+            slept.append,
+            interval=0.25,
+            duration=3.5,  # start=0; while-checks at 1,2,3 run, 4 breaks -> 3 iters
+        )
+        self.assertEqual([s.index for s in samples], [0, 1, 2])
+        self.assertEqual(samples[2].kind, "hard")  # the 429
+        self.assertEqual(slept, [0.25, 0.25, 0.25])
+
+    def test_first_two_never_spike(self):
+        # A huge latency on sample 1 cannot be a spike (no warm-up yet).
+        responses = iter([FakeResp(elapsed_ms=9999), FakeResp(elapsed_ms=100)])
+        clock = Clock(step=1.0)
+        samples = probe.probe_loop(
+            lambda: next(responses), clock.now, lambda _s: None,
+            interval=0.25, duration=2.5,
+        )
+        self.assertEqual(samples[0].kind, "")
+
+
+class TestCliHelp(unittest.TestCase):
+    def test_help_lists_flags(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            probe.main(["--help"])
+        out = buf.getvalue()
+        for flag in ("--url", "--interval", "--duration", "--profile"):
+            self.assertIn(flag, out)
+        self.assertNotIn("--yes", out)  # GET-only: no confirmation gate exists
+
+
 if __name__ == "__main__":
     unittest.main()

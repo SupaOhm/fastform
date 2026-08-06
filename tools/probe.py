@@ -107,3 +107,91 @@ def render_report(url, account, samples, interval, duration) -> str:
         f"verdict   {verdict(len(hard), len(soft), first_hard_ms, interval, duration)}",
     ]
     return "\n".join(lines)
+
+
+def probe_loop(get_fn, now_fn, sleep_fn, *, interval, duration) -> list:
+    """Fire get_fn() every `interval`s for `duration`s; classify each response.
+
+    get_fn() returns an object with .status, .location, .body, .elapsed_ms.
+    The clock is injected (now_fn/sleep_fn) so tests drive it with no real time.
+    The spike baseline is the running median of prior non-flagged latencies.
+    """
+    samples = []
+    clean = []
+    start = now_fn()
+    index = 0
+    while now_fn() - start < duration:
+        resp = get_fn()
+        median = statistics.median(clean) if clean else 0.0
+        kind = throttle_kind(
+            resp.status, resp.location, resp.body, resp.elapsed_ms, median, len(clean)
+        )
+        samples.append(Sample(index, resp.elapsed_ms, resp.status, resp.location, kind))
+        if kind == "":
+            clean.append(resp.elapsed_ms)
+        index += 1
+        sleep_fn(interval)
+    return samples
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="tools/probe.py",
+        description="GET-only rate-limit probe (E8). Submits nothing; appends no rows.",
+    )
+    ap.add_argument("-u", "--url", required=True)
+    ap.add_argument("-n", "--interval", type=float, default=0.25,
+                    help="seconds between GETs (default 0.25, matches race)")
+    ap.add_argument("-d", "--duration", type=float, default=60.0,
+                    help="seconds to keep polling (default 60, matches race deadline)")
+    ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
+    args = ap.parse_args(argv)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.CONFIG)
+
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml (or pass --profile).")
+        try:
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+
+    parts = urllib.parse.urlsplit(args.url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    print(f"probing {args.url}  ({args.duration:.0f}s at {args.interval}s, GET-only)...")
+    conn = WarmConnection(parts.netloc)
+    try:
+        conn.connect()
+        samples = probe_loop(
+            lambda: conn.get(path, cookie),
+            time_mod.monotonic,
+            time_mod.sleep,
+            interval=args.interval,
+            duration=args.duration,
+        )
+    except OSError as exc:
+        print(f"NETWORK ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+    finally:
+        conn.close()
+
+    print()
+    print(render_report(args.url, profile, samples, args.interval, args.duration))
+    return int(ExitCode.OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
