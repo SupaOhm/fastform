@@ -49,14 +49,21 @@ That is why the setup below is about Chrome, not about pasting a token.
    profile names differ per machine and must not be shared. (Or pass
    `--profile "Profile 1"` on the command line to override it, and skip the file.)
 
-3. **Put your answers in `config/answers.toml`.** Each entry matches a question
-   by text and supplies a value:
+3. **Generate your answers file from the form.** Instead of hand-writing
+   `match` strings, let scaffold read the form's real questions:
 
-   ```toml
-   [[answer]]
-   match = ["full name", "your name"]
-   value = "Your Name"
+   ```bash
+   # blank stubs — fill in the value = "" lines:
+   python3 tools/scaffold.py -u <viewform-url>
+   # or answer each question interactively:
+   python3 tools/scaffold.py -u <viewform-url> -i
    ```
+
+   It writes `config/answers.toml` with each question's exact text as the
+   `match`, choice options listed, and unfillable questions (file upload, grid)
+   commented out. It only reads the form — it submits nothing. It refuses to
+   overwrite an existing answers file without `--force`. You can still hand-edit
+   the result; each entry matches a question by text and supplies a value.
 
 On first run macOS may prompt to let the tool read "Chrome Safe Storage" from
 the Keychain. Approve it — and do so well before you need to move fast, so the
@@ -205,6 +212,7 @@ Built and tested end to end against a real form:
 - **`calibrate`** — warm-vs-cold latency profiling (Phase 5, experiment E7).
 - **`probe`** — GET-only rate-limit check for the race interval (Phase 5, E8).
 - **`forms.gle` links** — resolved automatically across all four entrypoints.
+- **`scaffold`** — generate `answers.toml` from the form (stub or interactive).
 
 Not yet built: the rest of Phase 5's long-running experiments — connection
 survival over hours (E9) and token/`fbzx` staleness when arming early (E6) —
