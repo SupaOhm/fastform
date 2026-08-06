@@ -41,3 +41,101 @@ def render_request(blob: compile_mod.RequestBlob) -> str:
     lines.append(f"body ({len(blob.body.encode('utf-8'))} bytes):")
     lines.append(f"  {blob.body}")
     return "\n".join(lines)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="tools/dryrun.py",
+        description="Build the request fire would POST and print it, sending nothing.",
+    )
+    ap.add_argument("--url", required=True)
+    ap.add_argument(
+        "--profile", help="Chrome profile name; overrides config/profile.toml"
+    )
+    ap.add_argument(
+        "--force", action="store_true", help="preview even if required answers are missing"
+    )
+    args = ap.parse_args(argv)
+
+    # Resolve the profile first, exactly as fire does — the preview is only
+    # meaningful for the account that would actually submit.
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Choose which Chrome account submits, then set")
+        print("  [chrome] profile = \"...\"  in config/profile.toml (or pass --profile).")
+        try:
+            print("\nAvailable profiles:")
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+
+    parts = urllib.parse.urlsplit(args.url)
+    conn = WarmConnection(parts.netloc)
+    try:
+        conn.connect()
+        path = parts.path + ("?" + parts.query if parts.query else "")
+        page = conn.get(path, cookie)
+    except OSError as exc:
+        print(f"NETWORK ERROR: {exc}")
+        print("Could not fetch the form to preview it.")
+        return int(ExitCode.CONFIG)
+    finally:
+        conn.close()
+
+    # Auth check before parsing: a sign-in-required form serves HTTP 200 with
+    # the whole structure while signed out, so parsing proves nothing about auth.
+    if parse.requires_sign_in(page.body):
+        print(f"AUTH FAIL: the form loaded signed out for profile {profile!r}.")
+        return int(ExitCode.AUTH)
+
+    email = parse.signed_in_email(page.body)
+
+    try:
+        spec = parse.parse(page.body, args.url)
+    except parse.NotParseable as exc:
+        print(f"NOT PARSEABLE: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
+
+    filled = match.fill(spec, match.load_bank())
+
+    if filled.blockers:
+        print(f"BLOCKED: {len(filled.blockers)} question(s) the direct POST cannot fill:")
+        for question in filled.blockers:
+            print(f"  type={question.type}  {question.text}")
+        return int(ExitCode.GAPS)
+
+    if filled.gaps and not args.force:
+        print(f"GAPS: {len(filled.gaps)} required question(s) unmatched:")
+        for question in filled.gaps:
+            print(f"  entry.{question.entry_id}  {question.text}")
+        print("\nAdd them to config/answers.toml, or re-run with --force.")
+        return int(ExitCode.GAPS)
+
+    try:
+        blob = compile_mod.build(spec, filled, cookie, email=email)
+    except compile_mod.MissingToken as exc:
+        print(f"CANNOT BUILD REQUEST: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
+
+    print(f"form       {spec.form_id}")
+    print(f"account    {email or '(none detected)'}")
+    print(
+        f"questions  {len(spec.questions)} total · {len(filled.pairs)} matched · "
+        f"{len(filled.gaps)} gaps · {len(filled.blockers)} blockers · "
+        f"confidence {filled.confidence:.2f}"
+    )
+    print()
+    print(render_request(blob))
+    return int(ExitCode.OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,6 +6,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import dryrun  # noqa: E402
 
 from fastform import compile as compile_mod  # noqa: E402
+from fastform import match, parse  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
 
 
 class TestRedactCookie(unittest.TestCase):
@@ -51,6 +54,21 @@ class TestRenderRequest(unittest.TestCase):
     def test_non_cookie_headers_shown_verbatim(self):
         out = dryrun.render_request(self._blob())
         self.assertIn("Content-Type: application/x-www-form-urlencoded", out)
+
+
+class TestRenderFromRealPipeline(unittest.TestCase):
+    """Drive a committed viewform fixture through parse -> match -> compile ->
+    render, offline, and prove the wiring redacts the cookie."""
+
+    def test_fixture_through_pipeline_is_redacted(self):
+        html = (FIXTURES / "f3-viewform.html").read_bytes()
+        url = "https://docs.google.com/forms/d/e/TESTID/viewform"
+        spec = parse.parse(html, url)
+        filled = match.fill(spec, match.load_bank())
+        blob = compile_mod.build(spec, filled, "SID=super-secret-value")
+        out = dryrun.render_request(blob)
+        self.assertNotIn("super-secret-value", out)
+        self.assertIn("POST /forms/d/e/TESTID/formResponse", out)
 
 
 if __name__ == "__main__":
