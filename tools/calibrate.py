@@ -62,3 +62,90 @@ def render_report(warm: dict, cold: dict) -> str:
         f"suggested timeout ~{timeout_s:.1f}s (cold p95 ×1.5)"
     )
     return "\n".join(lines)
+
+
+def _one_sample(conn, cookie: str, url: str):
+    """One GET->build->POST, returning (elapsed_ms, Outcome), or None on failure."""
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    try:
+        page = conn.get(path, cookie)
+        spec = parse.parse(page.body, url)
+        filled = match.fill(spec, match.load_bank())
+        email = parse.signed_in_email(page.body)
+        blob = compile_mod.build(spec, filled, cookie, email=email)
+        result = conn.send(blob)
+    except (OSError, parse.NotParseable, compile_mod.MissingToken):
+        return None
+    return (result.elapsed_ms, classify(result.status, result.location, result.body))
+
+
+def run_cold(netloc: str, cookie: str, url: str, n: int) -> list:
+    """N samples, each on a brand-new connection (cold-socket latency)."""
+    samples = []
+    for _ in range(n):
+        conn = WarmConnection(netloc)
+        try:
+            conn.connect()
+            samples.append(_one_sample(conn, cookie, url))
+        except OSError:
+            samples.append(None)
+        finally:
+            conn.close()
+    return samples
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="tools/calibrate.py",
+        description="Measure warm-vs-cold fire latency. Submits 2xN real rows.",
+    )
+    ap.add_argument("-u", "--url", required=True)
+    ap.add_argument("-n", "--samples", type=int, default=50)
+    ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
+    ap.add_argument("--yes", action="store_true", help="required: confirm this submits 2xN real rows")
+    args = ap.parse_args(argv)
+
+    if not args.yes:
+        print(f"This will submit {args.samples * 2} real rows "
+              f"({args.samples} warm + {args.samples} cold) to:")
+        print(f"  {args.url}")
+        print("Point it only at a throwaway form. Re-run with --yes to proceed.")
+        return int(ExitCode.CONFIG)
+
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml (or pass --profile).")
+        try:
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+
+    parts = urllib.parse.urlsplit(args.url)
+
+    print(f"warm: {args.samples} samples on one connection...")
+    conn = WarmConnection(parts.netloc)
+    try:
+        conn.connect()
+        warm = summarize([_one_sample(conn, cookie, args.url) for _ in range(args.samples)])
+    finally:
+        conn.close()
+
+    print(f"cold: {args.samples} samples on fresh connections...")
+    cold = summarize(run_cold(parts.netloc, cookie, args.url, args.samples))
+
+    print()
+    print(render_report(warm, cold))
+    return int(ExitCode.OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

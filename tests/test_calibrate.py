@@ -56,5 +56,30 @@ class TestRenderReport(unittest.TestCase):
         self.assertIn("328", out)  # 640 - 312 warm-up savings at p50
 
 
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+from fastform.fire import ExitCode  # noqa: E402
+
+
+class TestYesGate(unittest.TestCase):
+    def test_without_yes_refuses_and_reports_row_count(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = calibrate.main(["-u", "https://x/viewform", "-n", "10"])
+        self.assertEqual(code, int(ExitCode.CONFIG))
+        self.assertIn("20 real rows", buf.getvalue())  # 10 warm + 10 cold
+
+
+class TestCliHelp(unittest.TestCase):
+    def test_help_lists_flags(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            calibrate.main(["--help"])
+        out = buf.getvalue()
+        for flag in ("--url", "--samples", "--profile", "--yes"):
+            self.assertIn(flag, out)
+
+
 if __name__ == "__main__":
     unittest.main()
