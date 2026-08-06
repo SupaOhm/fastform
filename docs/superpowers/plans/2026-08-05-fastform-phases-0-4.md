@@ -2647,9 +2647,11 @@ Only the pure decision logic is unit-tested; the network path is verified manual
 Create `tests/test_fire.py`:
 
 ```python
+import tempfile
 import unittest
+from pathlib import Path
 
-from fastform.fire import ExitCode, decide_exit
+from fastform.fire import ExitCode, decide_exit, load_profile
 from fastform.classify import Outcome
 
 
@@ -2672,6 +2674,37 @@ class TestDecideExit(unittest.TestCase):
     def test_unknown_is_undetermined(self):
         self.assertEqual(decide_exit(Outcome.UNKNOWN), ExitCode.UNDETERMINED)
 
+    def test_every_outcome_maps(self):
+        # No outcome may fall through decide_exit and KeyError at fire time.
+        for outcome in Outcome:
+            self.assertIsInstance(decide_exit(outcome), ExitCode)
+
+
+class TestLoadProfile(unittest.TestCase):
+    def _write(self, text):
+        p = Path(tempfile.mkdtemp()) / "profile.toml"
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_reads_the_profile(self):
+        p = self._write('[chrome]\nprofile = "Profile 1"\n')
+        self.assertEqual(load_profile(p), "Profile 1")
+
+    def test_unset_profile_is_none(self):
+        p = self._write("[chrome]\n# profile =\n")
+        self.assertIsNone(load_profile(p))
+
+    def test_empty_string_is_none(self):
+        p = self._write('[chrome]\nprofile = ""\n')
+        self.assertIsNone(load_profile(p))
+
+    def test_missing_chrome_table_is_none(self):
+        p = self._write("[other]\nx = 1\n")
+        self.assertIsNone(load_profile(p))
+
+    def test_missing_file_is_none(self):
+        self.assertIsNone(load_profile(Path(tempfile.mkdtemp()) / "nope.toml"))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -2692,22 +2725,27 @@ Create `fastform/fire.py`:
 ```python
 """Fetch a form, fill it, submit it once, and report what happened.
 
-Deliberately single-shot: there is no retry path anywhere in this file. At this
-stage nothing has measured whether a second POST overwrites the first, so the
-only safe number of sends is one. Spec Phase 6 replaces this with measured
-retry discipline.
+Deliberately single-shot: there is no retry path anywhere in this file. There
+is no server-side duplicate protection (measured — no fbzx dedupe, limit-to-one
+does not bind a direct POST), so the only safe number of sends is one and the
+RECORDED stop is the sole safeguard against a duplicate row. Spec Phase 6
+replaces this with measured retry discipline.
 """
 
 import argparse
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 from enum import IntEnum
+from pathlib import Path
 
 from fastform import compile as compile_mod
 from fastform import classify as classify_mod
 from fastform import cookies, match, parse
 from fastform.transport import WarmConnection
+
+PROFILE_CONFIG = Path(__file__).resolve().parent.parent / "config" / "profile.toml"
 
 
 class ExitCode(IntEnum):
@@ -2718,6 +2756,7 @@ class ExitCode(IntEnum):
     AUTH = 4
     UNDETERMINED = 5
     GAPS = 6
+    CONFIG = 7
 
 
 _EXIT_BY_OUTCOME = {
@@ -2734,6 +2773,20 @@ def decide_exit(outcome: "classify_mod.Outcome") -> ExitCode:
     return _EXIT_BY_OUTCOME[outcome]
 
 
+def load_profile(path: Path | None = None) -> str | None:
+    """The Chrome profile pinned in config, or None if unset/absent.
+
+    Returning None (not raising) lets main() print the available accounts, which
+    is more useful than a bare error when the operator has not chosen yet.
+    """
+    path = path or PROFILE_CONFIG
+    if not path.exists():
+        return None
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    value = data.get("chrome", {}).get("profile")
+    return value or None
+
+
 def open_in_browser(url: str) -> None:
     """Start the browser fallback loading in parallel. Costs nothing if unused."""
     try:
@@ -2747,6 +2800,7 @@ def open_in_browser(url: str) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="fastform.fire")
     ap.add_argument("--url", required=True)
+    ap.add_argument("--profile", help="Chrome profile name; overrides config/profile.toml")
     ap.add_argument(
         "--no-browser", action="store_true", help="skip opening the fallback tab"
     )
@@ -2755,12 +2809,33 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
+    # Resolve the Chrome profile before anything else. Refusing to guess is
+    # deliberate: the wrong profile submits as the wrong person.
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Choose which Chrome account submits, then set")
+        print("  [chrome] profile = \"...\"  in config/profile.toml (or pass --profile).")
+        try:
+            print("\nAvailable profiles:")
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
     if not args.no_browser:
         open_in_browser(args.url)
 
-    cookie = cookies.load()
-    parts = urllib.parse.urlsplit(args.url)
+    # Cookies are read live from Chrome, never a saved header — Chrome rotates
+    # the session token continuously and a captured header dies within minutes.
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        print("Is Chrome signed in on that profile? Use the browser tab.")
+        return int(ExitCode.CONFIG)
 
+    parts = urllib.parse.urlsplit(args.url)
     conn = WarmConnection(parts.netloc)
     conn.connect()
     try:
@@ -2771,8 +2846,8 @@ def main(argv=None) -> int:
         # serves the full question structure at HTTP 200, so parsing would
         # succeed and we would only learn the truth from a wasted POST.
         if parse.requires_sign_in(page.body):
-            print("AUTH FAIL: the form loaded signed out.")
-            print("config/cookies.txt is stale — recapture it from DevTools.")
+            print(f"AUTH FAIL: the form loaded signed out for profile {profile!r}.")
+            print("That Chrome profile's Google session is not active. Use the browser tab.")
             return int(ExitCode.AUTH)
 
         email = parse.signed_in_email(page.body)
