@@ -5,3 +5,8 @@ __pycache__/
 fixtures/*.curl.txt
 graphify-out/
 .superpowers/
+
+# Installed agent-skill tooling (local dev environment, not part of fastform)
+.claude/skills/
+.agents/skills/
+skills-lock.json
