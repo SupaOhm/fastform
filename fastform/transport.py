@@ -38,6 +38,8 @@ class WarmConnection:
         self._conn: http.client.HTTPConnection | None = None
 
     def connect(self) -> None:
+        if self._conn is not None:
+            self._conn.close()
         cls = (
             http.client.HTTPSConnection if self.use_tls else http.client.HTTPConnection
         )
