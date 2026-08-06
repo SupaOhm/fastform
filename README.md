@@ -90,7 +90,7 @@ then exits with one of these codes:
 | 6 | Gaps or blockers — nothing sent |
 | 7 | Config — no profile set, or cookies unreadable |
 
-(All three commands also accept the short flags `-u`/`--url` and `-p`/`--profile`.)
+(All commands also accept the short flags `-u`/`--url` and `-p`/`--profile`.)
 
 **Race — fire at a scheduled time, polling until it lands:**
 
@@ -118,6 +118,26 @@ total sends, so a duplicate is at most one extra row.
 
 Same exit codes as `fire`. Timing is only as accurate as your Mac's clock — sync
 via NTP before a real race.
+
+**Calibrate — measure your real fire latency (warm vs cold):**
+
+Before a race, find out whether you are fast enough. `calibrate` submits N POSTs
+on a warm connection and N on cold sockets, then reports p50/p95/max and what
+warming buys:
+
+```bash
+python3 tools/calibrate.py -u <throwaway-url> -n 50 --yes
+```
+
+```
+warm (n=50):  p50 312ms · p95 480ms · max 890ms · recorded 50/50
+cold (n=50):  p50 640ms · p95 920ms · max 1400ms · recorded 50/50
+warm-up saves ~328ms at p50 · suggested timeout ~1.4s (cold p95 ×1.5)
+```
+
+Every POST appends a row, so a run submits `2×N` real rows. It therefore
+**requires `--yes`** and refuses otherwise, printing the row count first — point
+it only at a throwaway form you will clear.
 
 ## Tests
 
@@ -147,8 +167,15 @@ row. Three invariants follow from that:
 
 ## Status
 
-Design Phases 0–4 complete: cookies, parse, match, compile, classify,
-transport, and the single-shot `fire` CLI, verified end to end against a real
-form — plus the `dryrun` preview tool and `race` scheduled-fire mode (bounded
-retry discipline). Not yet built: latency calibration (Phase 5) and the full
-daemon with clipboard intake and a persistent hold state.
+Built and tested end to end against a real form:
+
+- **Pipeline + `fire`** (Phases 0–4): cookies, parse, match, compile, classify,
+  transport, and the single-shot submit CLI.
+- **`dryrun`** — preview the request without sending.
+- **`race`** — scheduled, pre-warmed, bounded-retry firing (Phase 6 discipline).
+- **`calibrate`** — warm-vs-cold latency profiling (Phase 5, experiment E7).
+
+Not yet built: the rest of Phase 5's long-running experiments — connection
+survival over hours (E9), token/`fbzx` staleness when arming early (E6), and a
+rate-limit probe (E8) — and the full daemon with clipboard intake and a
+persistent hold state (Phase 7).
