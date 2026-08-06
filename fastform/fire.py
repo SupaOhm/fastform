@@ -112,8 +112,8 @@ def main(argv=None) -> int:
 
     parts = urllib.parse.urlsplit(args.url)
     conn = WarmConnection(parts.netloc)
-    conn.connect()
     try:
+        conn.connect()
         path = parts.path + ("?" + parts.query if parts.query else "")
         page = conn.get(path, cookie)
 
@@ -177,6 +177,15 @@ def main(argv=None) -> int:
             print("\nSubmission status is UNDETERMINED. Check the response sheet.")
 
         return int(decide_exit(outcome))
+    except OSError as exc:
+        # A socket-level failure anywhere in connect/get/send. Conservatively
+        # UNDETERMINED: if it happened during the send the submission may or may
+        # not have landed, and erring toward "check the sheet" never risks a
+        # duplicate the way an automatic resend would.
+        print(f"NETWORK ERROR: {exc}")
+        print("Nothing may have sent — but if this was mid-submit, check the")
+        print("response sheet before retrying. Otherwise use the browser tab.")
+        return int(ExitCode.UNDETERMINED)
     finally:
         conn.close()
 
