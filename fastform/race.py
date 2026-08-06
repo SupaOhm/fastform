@@ -51,6 +51,12 @@ _EXIT = {
     Signal.BLOCKED: ExitCode.GAPS,
 }
 
+#: Socket timeout for the race connection. Calibration (E7) measured a max
+#: latency of ~1.3s on a quiet network, so 3s fails a genuine hang fast without
+#: cutting a slow-but-alive POST — versus the 15s default, which would burn a
+#: quarter of a 60s deadline on one stuck attempt.
+SOCKET_TIMEOUT = 3.0
+
 
 def parse_target_time(at_str: str, now: datetime) -> datetime:
     """`"HH:MM:SS"` -> today's datetime at that time. Raises if already past."""
@@ -196,7 +202,7 @@ def main(argv=None) -> int:
     print(f"target {target:%H:%M:%S}  account {profile!r}  on-unknown={args.on_unknown}  max={args.max_attempts}")
 
     _sleep_until(target - timedelta(seconds=args.lead))
-    conn = WarmConnection(parts.netloc)
+    conn = WarmConnection(parts.netloc, timeout=SOCKET_TIMEOUT)
     try:
         conn.connect()
         # Heartbeat the warm connection until the target instant.
