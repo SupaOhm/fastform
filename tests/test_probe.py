@@ -58,6 +58,24 @@ class TestStatusHistogram(unittest.TestCase):
         self.assertEqual(probe.status_histogram(samples), {200: 2, 429: 1})
 
 
+class TestRedirectDestinations(unittest.TestCase):
+    def test_counts_by_location(self):
+        samples = [
+            probe.Sample(0, 100, 200, None, ""),
+            probe.Sample(1, 100, 302, "https://x/a", ""),
+            probe.Sample(2, 100, 302, "https://x/a", ""),
+            probe.Sample(3, 100, 302, "https://y/b", ""),
+        ]
+        self.assertEqual(
+            probe.redirect_destinations(samples),
+            {"https://x/a": 2, "https://y/b": 1},
+        )
+
+    def test_none_when_no_redirects(self):
+        samples = [probe.Sample(0, 100, 200, None, "")]
+        self.assertEqual(probe.redirect_destinations(samples), {})
+
+
 class TestVerdict(unittest.TestCase):
     def test_safe_when_clean(self):
         self.assertIn("SAFE", probe.verdict(0, 0, None, 0.25, 60))
@@ -82,6 +100,19 @@ class TestRenderReport(unittest.TestCase):
         self.assertIn("200", out)
         self.assertIn("SAFE", out)
         self.assertIn("Profile 5", out)
+        self.assertNotIn("redirect", out)  # no 302s -> no redirect line
+
+    def test_shows_redirect_destinations(self):
+        samples = [
+            probe.Sample(0, 100, 200, None, ""),
+            probe.Sample(1, 120, 302, "https://docs.google.com/forms/x", ""),
+        ]
+        out = probe.render_report(
+            "https://docs.google.com/forms/d/e/ID/viewform", "Profile 5",
+            samples, 0.25, 60,
+        )
+        self.assertIn("redirect", out)
+        self.assertIn("https://docs.google.com/forms/x", out)
 
 
 import contextlib  # noqa: E402
