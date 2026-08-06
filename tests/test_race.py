@@ -1,3 +1,5 @@
+import contextlib
+import io
 import unittest
 from datetime import datetime, timedelta
 
@@ -121,6 +123,17 @@ class TestRaceLoop(unittest.TestCase):
         # Always not-open; a coarse interval walks the clock past the deadline.
         code = self._run([(False, Signal.NOT_OPEN)] * 10, interval=30, deadline=60)
         self.assertEqual(code, int(ExitCode.CLOSED))
+
+
+class TestCli(unittest.TestCase):
+    def test_help_lists_flags(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            race.main(["--help"])
+        out = buf.getvalue()
+        for flag in ("--url", "--at", "--lead", "--interval", "--deadline",
+                     "--on-unknown", "--max-attempts", "--profile"):
+            self.assertIn(flag, out)
 
 
 if __name__ == "__main__":

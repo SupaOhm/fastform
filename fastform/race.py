@@ -112,3 +112,116 @@ def race_loop(attempt, now_fn, sleep_fn, *, deadline_at, interval, max_attempts,
             return int(_EXIT[signal])
         sleep_fn(interval)
     return int(_EXIT[last])
+
+
+def _attempt(conn, cookie: str, url: str, force: bool):
+    """One GET-check-then-maybe-POST cycle. Returns (attempted, Signal)."""
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    try:
+        page = conn.get(path, cookie)
+    except OSError:
+        return (False, Signal.NOT_OPEN)  # transient — poll again, nothing sent
+
+    if parse.requires_sign_in(page.body):
+        return (False, Signal.AUTH)
+    try:
+        spec = parse.parse(page.body, url)
+    except parse.NotParseable:
+        return (False, Signal.NOT_OPEN)  # closed / not open yet
+
+    filled = match.fill(spec, match.load_bank())
+    if filled.blockers or (filled.gaps and not force):
+        return (False, Signal.BLOCKED)
+
+    email = parse.signed_in_email(page.body)
+    try:
+        blob = compile_mod.build(spec, filled, cookie, email=email)
+    except compile_mod.MissingToken:
+        return (False, Signal.NOT_OPEN)  # page not fully ready — poll again
+
+    try:
+        result = conn.send(blob)
+    except OSError:
+        return (True, Signal.UNKNOWN)  # sent, but no reply — may or may not have landed
+    return (True, outcome_to_signal(classify(result.status, result.location, result.body)))
+
+
+def _sleep_until(when: datetime) -> None:
+    delta = (when - datetime.now()).total_seconds()
+    if delta > 0:
+        time_mod.sleep(delta)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="fastform.race",
+        description="Fire the submission at a scheduled time, polling until it lands.",
+    )
+    ap.add_argument("-u", "--url", required=True)
+    ap.add_argument("-t", "--at", required=True, help="target time today, HH:MM:SS")
+    ap.add_argument("-l", "--lead", type=float, default=30.0, help="seconds before T to pre-warm")
+    ap.add_argument("-i", "--interval", type=float, default=0.25, help="seconds between attempts")
+    ap.add_argument("-d", "--deadline", type=float, default=60.0, help="seconds after T to keep trying")
+    ap.add_argument("-k", "--on-unknown", choices=["retry", "stop"], default="retry")
+    ap.add_argument("-n", "--max-attempts", type=int, default=2, help="cap on total POST sends")
+    ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
+    ap.add_argument("--force", action="store_true", help="fire even with unmatched required answers")
+    args = ap.parse_args(argv)
+
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml (or pass --profile).")
+        try:
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
+    try:
+        target = parse_target_time(args.at, datetime.now())
+    except ValueError as exc:
+        print(f"BAD TIME: {exc}")
+        return int(ExitCode.CONFIG)
+
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+
+    parts = urllib.parse.urlsplit(args.url)
+    heartbeat_path = parts.path + ("?" + parts.query if parts.query else "")
+    print(f"target {target:%H:%M:%S}  account {profile!r}  on-unknown={args.on_unknown}  max={args.max_attempts}")
+
+    _sleep_until(target - timedelta(seconds=args.lead))
+    conn = WarmConnection(parts.netloc)
+    try:
+        conn.connect()
+        # Heartbeat the warm connection until the target instant.
+        while datetime.now() < target:
+            time_mod.sleep(min(5.0, max(0.0, (target - datetime.now()).total_seconds())))
+            if datetime.now() < target:
+                conn.heartbeat(heartbeat_path, cookie)
+        code = race_loop(
+            lambda: _attempt(conn, cookie, args.url, args.force),
+            datetime.now,
+            time_mod.sleep,
+            deadline_at=target + timedelta(seconds=args.deadline),
+            interval=args.interval,
+            max_attempts=args.max_attempts,
+            on_unknown=args.on_unknown,
+        )
+    except OSError as exc:
+        print(f"NETWORK ERROR during pre-warm: {exc}")
+        return int(ExitCode.UNDETERMINED)
+    finally:
+        conn.close()
+
+    print(f"result   exit={code}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
