@@ -7,6 +7,6 @@ graphify-out/
 .superpowers/
 
 # Installed agent-skill tooling (local dev environment, not part of fastform)
-.claude/skills/
-.agents/skills/
+.claude/
+.agents/
 skills-lock.json
