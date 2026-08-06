@@ -133,6 +133,19 @@ class TestParseFailures(unittest.TestCase):
         with self.assertRaises(parse.NotParseable):
             parse.parse(b"<html>form is closed</html>", F1_URL)
 
+    def test_structurally_short_item_raises_not_parseable(self):
+        # item is [123, "t"] here -- far too short to unpack as
+        # [id, title, description, type, entries, ...]. The blob itself is
+        # present and well-formed, so this must not be confused with the
+        # "no FB_PUBLIC_LOAD_DATA_" case; it's a distinct malformed-item case
+        # that must still surface as NotParseable, not a bare IndexError.
+        html = (
+            b'<script>var FB_PUBLIC_LOAD_DATA_ = '
+            b'[null, [null, [[123, "t"]]]];</script>'
+        )
+        with self.assertRaises(parse.NotParseable):
+            parse.parse(html, F1_URL)
+
 
 if __name__ == "__main__":
     unittest.main()

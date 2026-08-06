@@ -148,22 +148,25 @@ def parse(html: bytes, url: str) -> FormSpec:
     page_count = 1
 
     for item in _items(load_data):
-        item_type = item[3]
-        if item_type == TYPE_SECTION:
-            page_count += 1
-            continue
+        try:
+            item_type = item[3]
+            if item_type == TYPE_SECTION:
+                page_count += 1
+                continue
 
-        title = item[1] or ""
-        for entry in item[4] or []:
-            questions.append(
-                Question(
-                    entry_id=str(entry[0]),
-                    text=title,
-                    type=item_type,
-                    required=bool(entry[2]),
-                    options=_options(entry[1]),
+            title = item[1] or ""
+            for entry in item[4] or []:
+                questions.append(
+                    Question(
+                        entry_id=str(entry[0]),
+                        text=title,
+                        type=item_type,
+                        required=bool(entry[2]),
+                        options=_options(entry[1]),
+                    )
                 )
-            )
+        except (IndexError, TypeError, KeyError) as exc:
+            raise NotParseable(f"unexpected item shape: {exc}") from exc
 
     return FormSpec(
         form_id=form_id,
