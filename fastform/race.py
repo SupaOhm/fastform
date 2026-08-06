@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 
 from fastform import compile as compile_mod
-from fastform import cookies, match, parse
+from fastform import cookies, match, parse, resolve
 from fastform.classify import Outcome, classify
 from fastform.fire import ExitCode, load_profile
 from fastform.transport import WarmConnection
@@ -174,6 +174,12 @@ def main(argv=None) -> int:
     ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
     ap.add_argument("--force", action="store_true", help="fire even with unmatched required answers")
     args = ap.parse_args(argv)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.CONFIG)
 
     profile = args.profile or load_profile()
     if not profile:

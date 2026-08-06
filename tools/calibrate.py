@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastform import compile as compile_mod  # noqa: E402
-from fastform import cookies, match, parse  # noqa: E402
+from fastform import cookies, match, parse, resolve  # noqa: E402
 from fastform.classify import Outcome, classify  # noqa: E402
 from fastform.fire import ExitCode, load_profile  # noqa: E402
 from fastform.transport import WarmConnection  # noqa: E402
@@ -105,6 +105,12 @@ def main(argv=None) -> int:
     ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
     ap.add_argument("--yes", action="store_true", help="required: confirm this submits 2xN real rows")
     args = ap.parse_args(argv)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.CONFIG)
 
     if not args.yes:
         print(f"This will submit {args.samples * 2} real rows "

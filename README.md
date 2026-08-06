@@ -57,8 +57,9 @@ prompt is not what slows you down at go-time.
 
 ## Use
 
-Pass the full `https://docs.google.com/forms/d/e/.../viewform` URL. Shortened
-`forms.gle` links are not resolved yet.
+Pass either the full `https://docs.google.com/forms/d/e/.../viewform` URL or a
+shortened `https://forms.gle/…` link — short links are resolved automatically,
+and the resolved target is printed before anything counts.
 
 **Dry run first — build the request and print it, sending nothing:**
 
@@ -139,6 +140,27 @@ Every POST appends a row, so a run submits `2×N` real rows. It therefore
 **requires `--yes`** and refuses otherwise, printing the row count first — point
 it only at a throwaway form you will clear.
 
+**Probe — check whether Google throttles the race poll (GET-only, no rows):**
+
+`race` polls with a GET every 0.25s. Before a real race, confirm that rate is
+not throttled. `probe` fires GETs at the race interval on one warm connection
+and reports status codes, latency, and any throttle signals. It **never POSTs**,
+so it appends no rows and is safe on any form — no `--yes` needed:
+
+```bash
+python3 tools/probe.py -u <viewform-url> -n 0.25 -d 60
+```
+
+```
+status    200 x240
+latency   p50 631ms · p95 812ms · max 1290ms
+throttle  0 hard · 0 latency-spike
+verdict   SAFE at 0.25s over 60s — race interval holds
+```
+
+A `THROTTLED` verdict (HTTP 429/403 or a `google.com/sorry` interstitial) means
+you should raise `race --interval`.
+
 ## Tests
 
 ```bash
@@ -174,8 +196,9 @@ Built and tested end to end against a real form:
 - **`dryrun`** — preview the request without sending.
 - **`race`** — scheduled, pre-warmed, bounded-retry firing (Phase 6 discipline).
 - **`calibrate`** — warm-vs-cold latency profiling (Phase 5, experiment E7).
+- **`probe`** — GET-only rate-limit check for the race interval (Phase 5, E8).
+- **`forms.gle` links** — resolved automatically across all four entrypoints.
 
 Not yet built: the rest of Phase 5's long-running experiments — connection
-survival over hours (E9), token/`fbzx` staleness when arming early (E6), and a
-rate-limit probe (E8) — and the full daemon with clipboard intake and a
-persistent hold state (Phase 7).
+survival over hours (E9) and token/`fbzx` staleness when arming early (E6) —
+and the full daemon with clipboard intake and a persistent hold state (Phase 7).
