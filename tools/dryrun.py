@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastform import compile as compile_mod  # noqa: E402
-from fastform import cookies, match, parse  # noqa: E402
+from fastform import cookies, match, parse, resolve  # noqa: E402
 from fastform.fire import ExitCode, load_profile  # noqa: E402
 from fastform.transport import WarmConnection  # noqa: E402
 
@@ -56,6 +56,12 @@ def main(argv=None) -> int:
         "--force", action="store_true", help="preview even if required answers are missing"
     )
     args = ap.parse_args(argv)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
 
     # Resolve the profile first, exactly as fire does — the preview is only
     # meaningful for the account that would actually submit.

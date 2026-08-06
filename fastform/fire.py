@@ -17,7 +17,7 @@ from pathlib import Path
 
 from fastform import compile as compile_mod
 from fastform import classify as classify_mod
-from fastform import cookies, match, parse
+from fastform import cookies, match, parse, resolve
 from fastform.transport import WarmConnection
 
 PROFILE_CONFIG = Path(__file__).resolve().parent.parent / "config" / "profile.toml"
@@ -83,6 +83,12 @@ def main(argv=None) -> int:
         "--force", action="store_true", help="submit even if required answers are missing"
     )
     args = ap.parse_args(argv)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
 
     # Resolve the Chrome profile before anything else. Refusing to guess is
     # deliberate: the wrong profile submits as the wrong person.
