@@ -135,3 +135,86 @@ def fill_interactively(questions, *, input_fn=input, print_fn=print) -> dict:
             values[q.entry_id] = raw
             break
     return values
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="tools/scaffold.py",
+        description="Generate config/answers.toml from a form's questions. GET-only.",
+    )
+    ap.add_argument("-u", "--url", required=True)
+    ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
+    ap.add_argument("-o", "--out", default="config/answers.toml", help="output path")
+    ap.add_argument("-i", "--interactive", action="store_true",
+                    help="prompt for each value instead of writing blank stubs")
+    ap.add_argument("--force", action="store_true", help="overwrite a non-empty output file")
+    args = ap.parse_args(argv)
+
+    # Overwrite guard first — a mistake here must cost no fetch and clobber nothing.
+    if refuse_existing(args.out, args.force):
+        print(f"REFUSING to overwrite non-empty {args.out}. Pass --force, or -o to another path.")
+        return int(ExitCode.CONFIG)
+
+    try:
+        args.url = resolve.resolve_and_report(args.url)
+    except resolve.ResolveError as exc:
+        print(f"BAD URL: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
+
+    profile = args.profile or load_profile()
+    if not profile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml (or pass --profile).")
+        try:
+            for prof, email in cookies.resolve_accounts():
+                print(f"  {prof.name:12} {email or '(not authenticated)'}")
+        except cookies.ChromeCookieError as exc:
+            print(f"  (could not list profiles: {exc})")
+        return int(ExitCode.CONFIG)
+
+    try:
+        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+
+    parts = urllib.parse.urlsplit(args.url)
+    conn = WarmConnection(parts.netloc)
+    try:
+        conn.connect()
+        path = parts.path + ("?" + parts.query if parts.query else "")
+        page = conn.get(path, cookie)
+    except OSError as exc:
+        print(f"NETWORK ERROR: {exc}")
+        return int(ExitCode.CONFIG)
+    finally:
+        conn.close()
+
+    if parse.requires_sign_in(page.body):
+        print(f"AUTH FAIL: the form loaded signed out for profile {profile!r}.")
+        return int(ExitCode.AUTH)
+
+    try:
+        spec = parse.parse(page.body, args.url)
+    except parse.NotParseable as exc:
+        print(f"NOT PARSEABLE: {exc}")
+        return int(ExitCode.NOT_PARSEABLE)
+
+    if args.interactive:
+        values = fill_interactively(spec.questions)
+        text = render_scaffold(spec, values=values)
+        answered = len(values)
+    else:
+        text = render_scaffold(spec)
+        answered = sum(
+            1 for q in spec.questions
+            if q.type not in BLOCKER_TYPES and q.type != TYPE_SECTION
+        )
+
+    Path(args.out).write_text(text, encoding="utf-8")
+    print(f"wrote {args.out} ({answered} answer(s)"
+          f"{'' if args.interactive else ' — fill the value= lines'})")
+    return int(ExitCode.OK)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

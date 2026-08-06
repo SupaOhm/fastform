@@ -144,5 +144,33 @@ class TestFillInteractively(unittest.TestCase):
         self.assertTrue(any("skipped" in m for m in printed))
 
 
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+from fastform.fire import ExitCode  # noqa: E402
+
+
+class TestCli(unittest.TestCase):
+    def test_help_lists_flags(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            scaffold.main(["--help"])
+        out = buf.getvalue()
+        for flag in ("--url", "--profile", "--out", "--interactive", "--force"):
+            self.assertIn(flag, out)
+
+    def test_refuses_existing_before_network(self):
+        # A non-empty --out without --force must exit CONFIG and touch no network.
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "answers.toml")
+            Path(p).write_text("existing", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = scaffold.main(["-u", "https://x/viewform", "-o", p])
+            self.assertEqual(code, int(ExitCode.CONFIG))
+            self.assertIn("--force", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
