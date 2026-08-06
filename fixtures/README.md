@@ -26,3 +26,11 @@ Not captured, because the states do not exist:
   ordinary form and the POST records a new row.
 - **closed** — a closed form answers 302 to `/closedform` before any body worth
   keeping. Detection is the redirect target, not a page marker.
+
+## Synthetic fixtures (f3, f4)
+
+`f3-viewform.html` and `f4-viewform.html` are SYNTHETIC, hand-built from the
+FB_PUBLIC_LOAD_DATA_ structure verified against the real F1 page. They exist so
+parse.py's multi-section and file-upload tests can run without creating real
+F3/F4 Google Forms (human browser work). Building the real forms remains a
+deferred fidelity check; the parser cannot tell the difference.
