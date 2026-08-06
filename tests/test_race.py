@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastform import race
 from fastform.classify import Outcome
@@ -60,6 +60,67 @@ class TestNextAction(unittest.TestCase):
     def test_unknown_respects_policy(self):
         self.assertIs(race.next_action(Signal.UNKNOWN, "stop"), Action.STOP)
         self.assertIs(race.next_action(Signal.UNKNOWN, "retry"), Action.RETRY)
+
+
+def _clock(start):
+    """A fake clock: now_fn reads it, sleep_fn advances it. No real time passes."""
+    state = {"t": start}
+    return (lambda: state["t"],
+            lambda secs: state.__setitem__("t", state["t"] + timedelta(seconds=secs)))
+
+
+class TestRaceLoop(unittest.TestCase):
+    START = datetime(2026, 8, 6, 18, 0, 0)
+
+    def _run(self, results, *, max_attempts=2, on_unknown="retry", interval=0.25, deadline=60):
+        now_fn, sleep_fn = _clock(self.START)
+        it = iter(results)
+        return race.race_loop(
+            lambda: next(it),
+            now_fn, sleep_fn,
+            deadline_at=self.START + timedelta(seconds=deadline),
+            interval=interval, max_attempts=max_attempts, on_unknown=on_unknown,
+        )
+
+    def test_polls_closed_then_wins(self):
+        code = self._run([
+            (False, Signal.NOT_OPEN),
+            (False, Signal.NOT_OPEN),
+            (True, Signal.RECORDED),
+        ])
+        self.assertEqual(code, int(ExitCode.OK))
+
+    def test_unknown_stop_policy_stops_after_one(self):
+        code = self._run([(True, Signal.UNKNOWN)], on_unknown="stop")
+        self.assertEqual(code, int(ExitCode.UNDETERMINED))
+
+    def test_unknown_retry_policy_can_still_win(self):
+        code = self._run(
+            [(True, Signal.UNKNOWN), (True, Signal.RECORDED)],
+            on_unknown="retry", max_attempts=2,
+        )
+        self.assertEqual(code, int(ExitCode.OK))
+
+    def test_rejected_stops_at_attempt_cap(self):
+        code = self._run(
+            [(True, Signal.REJECTED), (True, Signal.REJECTED)],
+            max_attempts=2,
+        )
+        self.assertEqual(code, int(ExitCode.REJECTED))
+
+    def test_polling_closed_does_not_burn_the_cap(self):
+        # Many not-open GETs (attempted=False) then a win — the cap is 1, but
+        # only the single POST counts, so the win still lands.
+        code = self._run(
+            [(False, Signal.NOT_OPEN)] * 5 + [(True, Signal.RECORDED)],
+            max_attempts=1,
+        )
+        self.assertEqual(code, int(ExitCode.OK))
+
+    def test_deadline_reached_while_closed(self):
+        # Always not-open; a coarse interval walks the clock past the deadline.
+        code = self._run([(False, Signal.NOT_OPEN)] * 10, interval=30, deadline=60)
+        self.assertEqual(code, int(ExitCode.CLOSED))
 
 
 if __name__ == "__main__":

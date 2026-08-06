@@ -88,3 +88,27 @@ def next_action(signal: Signal, on_unknown: str) -> Action:
     if signal is Signal.UNKNOWN:
         return Action.STOP if on_unknown == "stop" else Action.RETRY
     return Action.STOP
+
+
+def race_loop(attempt, now_fn, sleep_fn, *, deadline_at, interval, max_attempts, on_unknown):
+    """Drive attempts until a win, a stop, the attempt cap, or the deadline.
+
+    `attempt()` returns `(attempted: bool, signal: Signal)`; only a real POST
+    sets `attempted=True` and counts toward `max_attempts`. Returns an exit code.
+    """
+    attempts = 0
+    last = Signal.NOT_OPEN
+    while now_fn() < deadline_at:
+        attempted, signal = attempt()
+        last = signal
+        if attempted:
+            attempts += 1
+        action = next_action(signal, on_unknown)
+        if action is Action.WIN:
+            return int(ExitCode.OK)
+        if action is Action.STOP:
+            return int(_EXIT[signal])
+        if attempts >= max_attempts:  # a RETRY that has exhausted the send cap
+            return int(_EXIT[signal])
+        sleep_fn(interval)
+    return int(_EXIT[last])
