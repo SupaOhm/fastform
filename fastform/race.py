@@ -70,6 +70,16 @@ def parse_target_time(at_str: str, now: datetime) -> datetime:
     return target
 
 
+def compute_fire_start(target: datetime, send_lead: float, lead: float) -> datetime:
+    """When to begin firing: target minus send_lead. Firing cannot start before
+    the connection is warmed (target - lead), and the lead cannot be negative."""
+    if send_lead < 0:
+        raise ValueError(f"--send-lead must be >= 0, got {send_lead}")
+    if send_lead > lead:
+        raise ValueError(f"--send-lead {send_lead} exceeds --lead {lead}")
+    return target - timedelta(seconds=send_lead)
+
+
 def outcome_to_signal(outcome: Outcome) -> Signal:
     """Map a classify() Outcome (from a real POST) onto a race Signal."""
     if outcome in (Outcome.RECORDED, Outcome.ALREADY_RESPONDED):
@@ -169,6 +179,8 @@ def main(argv=None) -> int:
     ap.add_argument("-l", "--lead", type=float, default=30.0, help="seconds before T to pre-warm")
     ap.add_argument("-i", "--interval", type=float, default=0.25, help="seconds between attempts")
     ap.add_argument("-d", "--deadline", type=float, default=60.0, help="seconds after T to keep trying")
+    ap.add_argument("-s", "--send-lead", type=float, default=0.0,
+                    help="seconds before T to begin firing (default 0.0)")
     ap.add_argument("-k", "--on-unknown", choices=["retry", "stop"], default="retry")
     ap.add_argument("-n", "--max-attempts", type=int, default=2, help="cap on total POST sends")
     ap.add_argument("-p", "--profile", help="Chrome profile; overrides config/profile.toml")
@@ -198,6 +210,12 @@ def main(argv=None) -> int:
         return int(ExitCode.CONFIG)
 
     try:
+        fire_start = compute_fire_start(target, args.send_lead, args.lead)
+    except ValueError as exc:
+        print(f"BAD SEND-LEAD: {exc}")
+        return int(ExitCode.CONFIG)
+
+    try:
         cookie = cookies.cookie_header_from_chrome(profile)
     except cookies.ChromeCookieError as exc:
         print(f"COOKIE ERROR: {exc}")
@@ -205,16 +223,17 @@ def main(argv=None) -> int:
 
     parts = urllib.parse.urlsplit(args.url)
     heartbeat_path = parts.path + ("?" + parts.query if parts.query else "")
-    print(f"target {target:%H:%M:%S}  account {profile!r}  on-unknown={args.on_unknown}  max={args.max_attempts}")
+    print(f"target {target:%H:%M:%S}  send-lead {args.send_lead}s  "
+          f"account {profile!r}  on-unknown={args.on_unknown}  max={args.max_attempts}")
 
     _sleep_until(target - timedelta(seconds=args.lead))
     conn = WarmConnection(parts.netloc, timeout=SOCKET_TIMEOUT)
     try:
         conn.connect()
-        # Heartbeat the warm connection until the target instant.
-        while datetime.now() < target:
-            time_mod.sleep(min(5.0, max(0.0, (target - datetime.now()).total_seconds())))
-            if datetime.now() < target:
+        # Heartbeat the warm connection until firing begins (target - send_lead).
+        while datetime.now() < fire_start:
+            time_mod.sleep(min(5.0, max(0.0, (fire_start - datetime.now()).total_seconds())))
+            if datetime.now() < fire_start:
                 conn.heartbeat(heartbeat_path, cookie)
         code = race_loop(
             lambda: _attempt(conn, cookie, args.url, args.force),

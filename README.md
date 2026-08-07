@@ -140,6 +140,7 @@ total sends, so a duplicate is at most one extra row.
 | `-l, --lead` | 30 | seconds before the target to pre-warm |
 | `-i, --interval` | 0.25 | seconds between attempts |
 | `-d, --deadline` | 60 | seconds after the target to keep trying |
+| `-s, --send-lead` | 0.0 | seconds before the target to begin firing |
 | `-k, --on-unknown` | `retry` | `retry` or `stop` |
 | `-n, --max-attempts` | 2 | cap on total sends (= max rows) |
 

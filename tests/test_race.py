@@ -136,5 +136,48 @@ class TestCli(unittest.TestCase):
             self.assertIn(flag, out)
 
 
+class TestComputeFireStart(unittest.TestCase):
+    def test_zero_lead_is_target(self):
+        t = datetime(2026, 8, 8, 17, 59, 30)
+        self.assertEqual(race.compute_fire_start(t, 0.0, 30.0), t)
+
+    def test_positive_lead_moves_earlier(self):
+        t = datetime(2026, 8, 8, 17, 59, 30)
+        self.assertEqual(
+            race.compute_fire_start(t, 0.25, 30.0),
+            t - timedelta(seconds=0.25),
+        )
+
+    def test_negative_raises(self):
+        t = datetime(2026, 8, 8, 17, 59, 30)
+        with self.assertRaises(ValueError):
+            race.compute_fire_start(t, -1.0, 30.0)
+
+    def test_exceeding_lead_raises(self):
+        t = datetime(2026, 8, 8, 17, 59, 30)
+        with self.assertRaises(ValueError):
+            race.compute_fire_start(t, 31.0, 30.0)
+
+
+class TestSendLeadCli(unittest.TestCase):
+    def test_help_lists_send_lead(self):
+        buf = io.StringIO()
+        with self.assertRaises(SystemExit), contextlib.redirect_stdout(buf):
+            race.main(["--help"])
+        self.assertIn("--send-lead", buf.getvalue())
+
+    def test_send_lead_over_lead_exits_config(self):
+        # target far in the future so main returns at validation, no real wait.
+        future = (datetime.now() + timedelta(hours=1)).strftime("%H:%M:%S")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = race.main([
+                "-u", "https://docs.google.com/forms/d/e/ID/viewform",
+                "-t", future, "-p", "Profile 1", "-l", "30", "-s", "40",
+            ])
+        self.assertEqual(code, int(ExitCode.CONFIG))
+        self.assertIn("send-lead", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
