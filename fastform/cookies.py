@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -321,3 +322,37 @@ def resolve_accounts(root: Path | None = None) -> list[tuple[ChromeProfile, str 
             email = None
         resolved.append((prof, email))
     return resolved
+
+
+PROFILE_CONFIG = Path(__file__).resolve().parent.parent / "config" / "profile.toml"
+
+
+class NoProfile(ChromeCookieError):
+    """Live method, but no Chrome profile was chosen."""
+
+
+class AuthExpired(Exception):
+    """A stored credential no longer authenticates."""
+
+
+def load_auth_method(path: Path | None = None) -> str:
+    """Explicit [auth] method, or "" when unset (caller applies a platform default)."""
+    path = path or PROFILE_CONFIG
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        return ""
+    method = data.get("auth", {}).get("method", "")
+    return method if method in ("live", "stored") else ""
+
+
+def acquire_cookie_header(profile, *, method=None, platform=sys.platform) -> str:
+    method = method or load_auth_method()
+    if not method:                        # unset -> platform default
+        method = "stored" if platform == "win32" else "live"
+    if method == "stored":
+        return stored_header()            # refresh added in Task 7
+    cfg = _live_config(platform)          # raises LiveUnsupported on Windows (explicit live)
+    if not profile:
+        raise NoProfile("no Chrome profile chosen for live-read")
+    return cookie_header_from_chrome(profile, cfg)

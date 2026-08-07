@@ -300,5 +300,53 @@ class TestStoredBackend(unittest.TestCase):
             self.assertEqual(cookies.stored_header(p), "SID=abc; __Secure-1PSIDTS=old")
 
 
+class TestAcquireDispatch(unittest.TestCase):
+    def test_live_no_profile_raises_noprofile(self):
+        with self.assertRaises(cookies.NoProfile):
+            cookies.acquire_cookie_header(None, method="live", platform="darwin")
+
+    def test_explicit_live_on_windows_raises_unsupported(self):
+        with self.assertRaises(cookies.LiveUnsupported):
+            cookies.acquire_cookie_header("Default", method="live", platform="win32")
+
+    def test_windows_unset_defaults_to_stored(self):
+        # No method set + Windows -> stored automatically (no profile.toml edit).
+        import tempfile, unittest.mock as m
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("SID=x", encoding="utf-8")
+            with m.patch.object(cookies, "DEFAULT_PATH", p), \
+                 m.patch.object(cookies, "load_auth_method", return_value=""):
+                got = cookies.acquire_cookie_header(None, platform="win32")
+        self.assertEqual(got, "SID=x")
+
+    def test_macos_unset_defaults_to_live(self):
+        # No method set + macOS + no profile -> live path -> NoProfile.
+        import unittest.mock as m
+        with m.patch.object(cookies, "load_auth_method", return_value=""):
+            with self.assertRaises(cookies.NoProfile):
+                cookies.acquire_cookie_header(None, platform="darwin")
+
+    def test_stored_ignores_profile(self):
+        import tempfile, unittest.mock as m
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("SID=x", encoding="utf-8")
+            with m.patch.object(cookies, "DEFAULT_PATH", p):
+                got = cookies.acquire_cookie_header(
+                    None, method="stored", platform="darwin")
+        self.assertEqual(got, "SID=x")
+
+    def test_load_auth_method_default_empty(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(cookies.load_auth_method(Path(d) / "nope.toml"), "")
+
+    def test_load_auth_method_reads_stored(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "profile.toml"
+            p.write_text('[auth]\nmethod = "stored"\n', encoding="utf-8")
+            self.assertEqual(cookies.load_auth_method(p), "stored")
+
+
 if __name__ == "__main__":
     unittest.main()
