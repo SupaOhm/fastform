@@ -277,5 +277,28 @@ class TestCookieHeaderRequiresProfile(unittest.TestCase):
             cookies.list_profiles = real
 
 
+class TestStoredBackend(unittest.TestCase):
+    def test_missing_file_raises(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"
+            with self.assertRaises(cookies.StoredCredentialMissing):
+                cookies.stored_header(p)
+
+    def test_empty_file_raises(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("  ", encoding="utf-8")
+            with self.assertRaises(cookies.StoredCredentialMissing):
+                cookies.stored_header(p)
+
+    def test_returns_pasted_header(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"
+            p.write_text("SID=abc; __Secure-1PSIDTS=old", encoding="utf-8")
+            self.assertEqual(cookies.stored_header(p), "SID=abc; __Secure-1PSIDTS=old")
+
+
 if __name__ == "__main__":
     unittest.main()

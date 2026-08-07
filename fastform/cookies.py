@@ -95,6 +95,36 @@ class LiveUnsupported(ChromeCookieError):
     """Live-read is not available on this OS (Windows)."""
 
 
+class StoredCredentialMissing(ChromeCookieError):
+    """No pasted credential in config/cookies.txt."""
+
+
+def stored_header(path: Path | None = None) -> str:
+    """Return a pasted Cookie header from config/cookies.txt.
+
+    This is paste-only: the caller must update the file manually.
+    No refresh or network call happens here.
+    """
+    path = path or DEFAULT_PATH
+    try:
+        return load(path)   # strips a "Cookie:" prefix, raises ValueError if empty
+    except FileNotFoundError:
+        raise StoredCredentialMissing(
+            f"no stored credential at {path} — paste a Cookie header "
+            "(DevTools -> Network -> a docs.google.com request -> Cookie:)"
+        )
+    except ValueError:
+        raise StoredCredentialMissing(f"{path} is empty — paste a Cookie header")
+
+
+def verify_stored(path: Path | None = None) -> tuple[bool, str | None]:
+    """Verify a pasted Cookie header from config/cookies.txt.
+
+    Returns (signed_in, email_if_found).
+    """
+    return verify(stored_header(path))
+
+
 @dataclass
 class ChromeProfile:
     name: str
