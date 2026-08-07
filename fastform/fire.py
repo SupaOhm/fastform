@@ -91,30 +91,40 @@ def main(argv=None) -> int:
         return int(ExitCode.NOT_PARSEABLE)
 
     # Resolve the Chrome profile before anything else. Refusing to guess is
-    # deliberate: the wrong profile submits as the wrong person.
+    # deliberate: the wrong profile submits as the wrong person. The CLI flag
+    # beats config/profile.toml's [chrome] profile.
     profile = args.profile or load_profile()
-    if not profile:
-        print("NO PROFILE SET. Choose which Chrome account submits, then set")
-        print("  [chrome] profile = \"...\"  in config/profile.toml (or pass --profile).")
+
+    # Acquire the Cookie header via the configured auth method. For live-read
+    # this decrypts Chrome's store at call time (never a saved header — Chrome
+    # rotates the session token continuously and a captured header dies within
+    # minutes); a NoProfile here means no profile was chosen for that path.
+    try:
+        cookie = cookies.acquire_cookie_header(profile)
+    except cookies.NoProfile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml "
+              "(or pass --profile), or set [auth] method = \"stored\".")
         try:
-            print("\nAvailable profiles:")
             for prof, email in cookies.resolve_accounts():
                 print(f"  {prof.name:12} {email or '(not authenticated)'}")
         except cookies.ChromeCookieError as exc:
             print(f"  (could not list profiles: {exc})")
         return int(ExitCode.CONFIG)
+    except cookies.StoredCredentialMissing as exc:
+        print(f"{exc}")
+        return int(ExitCode.CONFIG)
+    except cookies.LiveUnsupported as exc:
+        print(f"{exc}")
+        return int(ExitCode.CONFIG)
+    except cookies.AuthExpired as exc:
+        print(f"AUTH: {exc}")
+        return int(ExitCode.AUTH)
+    except cookies.ChromeCookieError as exc:
+        print(f"COOKIE ERROR: {exc}")
+        return int(ExitCode.CONFIG)
 
     if not args.no_browser:
         open_in_browser(args.url)
-
-    # Cookies are read live from Chrome, never a saved header — Chrome rotates
-    # the session token continuously and a captured header dies within minutes.
-    try:
-        cookie = cookies.cookie_header_from_chrome(profile)
-    except cookies.ChromeCookieError as exc:
-        print(f"COOKIE ERROR: {exc}")
-        print("Is Chrome signed in on that profile? Use the browser tab.")
-        return int(ExitCode.CONFIG)
 
     parts = urllib.parse.urlsplit(args.url)
     conn = WarmConnection(parts.netloc)
