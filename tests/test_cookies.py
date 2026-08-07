@@ -246,6 +246,18 @@ class TestLiveConfig(unittest.TestCase):
         self.assertNotEqual(k1003, k1)
 
 
+class TestLinuxSecret(unittest.TestCase):
+    def test_uses_secret_tool_output(self):
+        class P: returncode = 0; stdout = "keyring-pass\n"; stderr = ""
+        got = cookies._linux_secret(run=lambda *a, **k: P())
+        self.assertEqual(got, "keyring-pass")
+
+    def test_falls_back_to_peanuts(self):
+        class P: returncode = 1; stdout = ""; stderr = "no such item"
+        got = cookies._linux_secret(run=lambda *a, **k: P())
+        self.assertEqual(got, "peanuts")
+
+
 class TestCookieHeaderRequiresProfile(unittest.TestCase):
     def test_profile_is_a_required_positional_argument(self):
         with self.assertRaises(TypeError):

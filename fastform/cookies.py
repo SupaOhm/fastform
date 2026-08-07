@@ -113,8 +113,16 @@ def _macos_secret() -> str:
     return keychain_secret()
 
 
-def _linux_secret() -> str:  # real body in Task 2
-    raise ChromeCookieError("Linux secret source not yet implemented")
+def _linux_secret(*, run=subprocess.run) -> str:
+    """Chrome's Linux encryption password: from the Secret Service if present,
+    else the hardcoded "peanuts" used for v10 cookies with no keyring."""
+    proc = run(
+        ["secret-tool", "lookup", "application", "chrome"],
+        capture_output=True, text=True, timeout=30,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip()
+    return "peanuts"
 
 
 def _live_config(platform: str) -> LiveConfig:
