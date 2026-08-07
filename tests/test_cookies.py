@@ -224,6 +224,28 @@ class TestDecryptDomainHashPrefix(unittest.TestCase):
         self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=short")
 
 
+class TestLiveConfig(unittest.TestCase):
+    def test_macos_config(self):
+        cfg = cookies._live_config("darwin")
+        self.assertEqual(cfg.iterations, 1003)
+        self.assertIn("Google/Chrome", str(cfg.chrome_root))
+
+    def test_linux_config(self):
+        cfg = cookies._live_config("linux")
+        self.assertEqual(cfg.iterations, 1)
+        self.assertIn(".config/google-chrome", str(cfg.chrome_root))
+
+    def test_windows_live_unsupported(self):
+        with self.assertRaises(cookies.LiveUnsupported):
+            cookies._live_config("win32")
+
+    def test_derive_key_takes_iterations(self):
+        k1003 = cookies.derive_key("secret", 1003)
+        k1 = cookies.derive_key("secret", 1)
+        self.assertEqual(len(k1003), 16)
+        self.assertNotEqual(k1003, k1)
+
+
 class TestCookieHeaderRequiresProfile(unittest.TestCase):
     def test_profile_is_a_required_positional_argument(self):
         with self.assertRaises(TypeError):

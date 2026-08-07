@@ -13,7 +13,9 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,11 +91,50 @@ class ChromeCookieError(Exception):
     """Chrome's cookie store could not be read or decrypted."""
 
 
+class LiveUnsupported(ChromeCookieError):
+    """Live-read is not available on this OS (Windows)."""
+
+
 @dataclass
 class ChromeProfile:
     name: str
     path: Path
     google_cookies: int
+
+
+@dataclass
+class LiveConfig:
+    chrome_root: Path
+    iterations: int
+    secret_fn: "Callable[[], str]"
+
+
+def _macos_secret() -> str:
+    return keychain_secret()
+
+
+def _linux_secret() -> str:  # real body in Task 2
+    raise ChromeCookieError("Linux secret source not yet implemented")
+
+
+def _live_config(platform: str) -> LiveConfig:
+    """Per-OS parameters for reading Chrome's live cookie store.
+
+    macOS and Linux encrypt their cookie DB the same way (AES-128-CBC via
+    PBKDF2), but with different iteration counts and different secret
+    sources. Windows uses DPAPI instead — a different mechanism entirely — so
+    it isn't a live-read backend here.
+    """
+    if platform == "darwin":
+        return LiveConfig(CHROME_ROOT, _ITERATIONS, _macos_secret)
+    if platform.startswith("linux"):
+        return LiveConfig(
+            Path.home() / ".config/google-chrome", 1, _linux_secret
+        )
+    raise LiveUnsupported(
+        'live-read is unsupported on this OS — set [auth] method = "stored" '
+        "in config/profile.toml"
+    )
 
 
 def keychain_secret() -> str:
@@ -113,9 +154,9 @@ def keychain_secret() -> str:
     return proc.stdout.strip()
 
 
-def derive_key(secret: str) -> bytes:
+def derive_key(secret: str, iterations: int = _ITERATIONS) -> bytes:
     return hashlib.pbkdf2_hmac(
-        "sha1", secret.encode(), _SALT, _ITERATIONS, _KEY_LENGTH
+        "sha1", secret.encode(), _SALT, iterations, _KEY_LENGTH
     )
 
 
@@ -184,8 +225,9 @@ def list_profiles(root: Path | None = None) -> list[ChromeProfile]:
     return sorted(found, key=lambda p: -p.google_cookies)
 
 
-def _decrypt_profile(chosen: ChromeProfile) -> str:
-    key = derive_key(keychain_secret())
+def _decrypt_profile(chosen: ChromeProfile, cfg: LiveConfig | None = None) -> str:
+    cfg = cfg or _live_config(sys.platform)
+    key = derive_key(cfg.secret_fn(), cfg.iterations)
     jar: dict[str, str] = {}
     for name, blob in _read_cookies(chosen.path / "Cookies"):
         value = decrypt_value(blob, key)
@@ -196,7 +238,7 @@ def _decrypt_profile(chosen: ChromeProfile) -> str:
     return "; ".join(f"{k}={v}" for k, v in jar.items())
 
 
-def cookie_header_from_chrome(profile: str) -> str:
+def cookie_header_from_chrome(profile: str, cfg: LiveConfig | None = None) -> str:
     """Build a Cookie header from a named Chrome profile's live store.
 
     `profile` is required, not optional. A machine can have several Chrome
@@ -208,15 +250,20 @@ def cookie_header_from_chrome(profile: str) -> str:
     Read at call time, never cached: Chrome rotates __Secure-1PSIDTS
     continuously, and a header captured twenty minutes ago no longer
     authenticates anywhere on Google.
+
+    `cfg` is the per-platform live-read config (Chrome root, KDF iterations,
+    secret source); it defaults to whatever `_live_config(sys.platform)`
+    resolves to, which is macOS's config unchanged for every existing caller.
     """
-    profiles = list_profiles()
+    cfg = cfg or _live_config(sys.platform)
+    profiles = list_profiles(cfg.chrome_root)
     if not profiles:
-        raise ChromeCookieError(f"no Chrome profile with Google cookies under {CHROME_ROOT}")
+        raise ChromeCookieError(f"no Chrome profile with Google cookies under {cfg.chrome_root}")
     chosen = next((p for p in profiles if p.name == profile), None)
     if chosen is None:
         names = ", ".join(p.name for p in profiles)
         raise ChromeCookieError(f"no profile named {profile!r}; found: {names}")
-    return _decrypt_profile(chosen)
+    return _decrypt_profile(chosen, cfg)
 
 
 def resolve_accounts(root: Path | None = None) -> list[tuple[ChromeProfile, str | None]]:
@@ -227,10 +274,11 @@ def resolve_accounts(root: Path | None = None) -> list[tuple[ChromeProfile, str 
     profile holds; this turns "Profile 6" into an email they can recognise. A
     profile whose cookies no longer authenticate resolves to None.
     """
+    cfg = _live_config(sys.platform)
     resolved = []
     for prof in list_profiles(root):
         try:
-            _, email = verify(_decrypt_profile(prof))
+            _, email = verify(_decrypt_profile(prof, cfg))
         except ChromeCookieError:
             email = None
         resolved.append((prof, email))
