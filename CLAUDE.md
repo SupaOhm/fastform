@@ -29,6 +29,12 @@ instead of rendering and filling the page in a browser (~300ms vs 2–5s). macOS
 only, Python 3.11+ (developed on 3.14), **stdlib only** — no third-party packages
 anywhere in `fastform/`. Tests use `unittest`, not pytest.
 
+## Platform Constraints
+
+This project has macOS-specific code paths (see `cookies.py`). When adding or
+reviewing features, explicitly note any OS-specific assumptions and keep them
+isolated behind a platform check rather than scattered through modules.
+
 ## Commands
 
 ```bash
@@ -94,9 +100,9 @@ will reintroduce bugs that already cost real debugging:
   are **HTML-escaped in the page** (unescape before re-encoding, or you get a
   400 that looks like an auth bug). Not reCAPTCHA; scraped by `parse.py`.
   `compile.build()` raises `MissingToken` rather than send a doomed request.
-- **A signed-out form returns HTTP 200 with the full structure** — it does *not*
+- **A signed-out form returns HTTP 200 with the full structure** — it does _not_
   redirect. Detected by the `data-sign-in-to-continue="true"` attribute; `fire`
-  checks this *before* parsing/sending. Parsing succeeding proves nothing about
+  checks this _before_ parsing/sending. Parsing succeeding proves nothing about
   being authenticated.
 - **The classifier keys on the `<form>` element, not `FB_PUBLIC_LOAD_DATA_`.**
   That marker is present on the success page AND the rejection page. A closed
@@ -110,7 +116,7 @@ will reintroduce bugs that already cost real debugging:
 ## Safety invariants (do not weaken)
 
 - **`fire` is single-shot: exactly one `conn.send(blob)`, no retry path.** Because
-  there is no server-side dedupe, the client's `RECORDED` stop is the *only*
+  there is no server-side dedupe, the client's `RECORDED` stop is the _only_
   thing preventing a duplicate submission. A false `REJECTED` (which an earlier
   classifier produced) invites a retry — the worst failure mode.
 - **The Chrome profile is required; the tool refuses to guess.** A machine can
@@ -133,3 +139,21 @@ will reintroduce bugs that already cost real debugging:
   the real Chrome store or the public internet.
 - Fixtures were scrubbed of the real account email before being committed to the
   (public) repo. Keep new fixtures clean the same way.
+
+## Documentation Expectations
+
+Every feature PR must update user-facing docs in the same change. Markdown is
+the largest surface area in this repo — treat docs edits as part of "done", not
+a follow-up.
+
+## Post-Merge Checklist
+
+After a feature branch merges to main: delete the local and remote branch, pull
+latest main, and confirm docs (README + relevant `docs/` pages) reflect the new
+feature before starting the next task.
+
+## Repo Metadata
+
+Keep the GitHub About description and topics in sync with the README. Use
+`gh repo edit` for changes and verify with
+`gh repo view --json description,repositoryTopics`.
