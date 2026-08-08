@@ -120,17 +120,27 @@ def main(argv=None) -> int:
         return int(ExitCode.CONFIG)
 
     profile = args.profile or load_profile()
-    if not profile:
-        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml (or pass --profile).")
+
+    try:
+        cookie = cookies.acquire_cookie_header(profile)
+    except cookies.NoProfile:
+        print("NO PROFILE SET. Set [chrome] profile in config/profile.toml "
+              "(or pass --profile), or set [auth] method = \"stored\".")
         try:
             for prof, email in cookies.resolve_accounts():
                 print(f"  {prof.name:12} {email or '(not authenticated)'}")
         except cookies.ChromeCookieError as exc:
             print(f"  (could not list profiles: {exc})")
         return int(ExitCode.CONFIG)
-
-    try:
-        cookie = cookies.cookie_header_from_chrome(profile)
+    except cookies.StoredCredentialMissing as exc:
+        print(f"{exc}")
+        return int(ExitCode.CONFIG)
+    except cookies.LiveUnsupported as exc:
+        print(f"{exc}")
+        return int(ExitCode.CONFIG)
+    except cookies.AuthExpired as exc:
+        print(f"AUTH: {exc}")
+        return int(ExitCode.AUTH)
     except cookies.ChromeCookieError as exc:
         print(f"COOKIE ERROR: {exc}")
         return int(ExitCode.CONFIG)

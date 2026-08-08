@@ -224,6 +224,52 @@ class TestDecryptDomainHashPrefix(unittest.TestCase):
         self.assertEqual(cookies.decrypt_value(blob, self.KEY), "SID=short")
 
 
+class TestLiveConfig(unittest.TestCase):
+    def test_macos_config(self):
+        cfg = cookies._live_config("darwin")
+        self.assertEqual(cfg.iterations, 1003)
+        self.assertIn("Google/Chrome", str(cfg.chrome_root))
+
+    def test_linux_config(self):
+        cfg = cookies._live_config("linux")
+        self.assertEqual(cfg.iterations, 1)
+        self.assertIn(".config/google-chrome", str(cfg.chrome_root))
+
+    def test_windows_live_unsupported(self):
+        with self.assertRaises(cookies.LiveUnsupported):
+            cookies._live_config("win32")
+
+    def test_derive_key_takes_iterations(self):
+        k1003 = cookies.derive_key("secret", 1003)
+        k1 = cookies.derive_key("secret", 1)
+        self.assertEqual(len(k1003), 16)
+        self.assertNotEqual(k1003, k1)
+
+
+class TestLinuxSecret(unittest.TestCase):
+    def test_uses_secret_tool_output(self):
+        class P: returncode = 0; stdout = "keyring-pass\n"; stderr = ""
+        got = cookies._linux_secret(run=lambda *a, **k: P())
+        self.assertEqual(got, "keyring-pass")
+
+    def test_falls_back_to_peanuts(self):
+        class P: returncode = 1; stdout = ""; stderr = "no such item"
+        got = cookies._linux_secret(run=lambda *a, **k: P())
+        self.assertEqual(got, "peanuts")
+
+    def test_missing_binary_falls_back_to_peanuts(self):
+        def boom(*a, **k):
+            raise FileNotFoundError()
+        got = cookies._linux_secret(run=boom)
+        self.assertEqual(got, "peanuts")
+
+    def test_hung_binary_falls_back_to_peanuts(self):
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="secret-tool", timeout=30)
+        got = cookies._linux_secret(run=boom)
+        self.assertEqual(got, "peanuts")
+
+
 class TestCookieHeaderRequiresProfile(unittest.TestCase):
     def test_profile_is_a_required_positional_argument(self):
         with self.assertRaises(TypeError):
@@ -241,6 +287,93 @@ class TestCookieHeaderRequiresProfile(unittest.TestCase):
                 cookies.cookie_header_from_chrome("Profile 99")
         finally:
             cookies.list_profiles = real
+
+
+class TestStoredBackend(unittest.TestCase):
+    def test_missing_file_raises(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"
+            with self.assertRaises(cookies.StoredCredentialMissing):
+                cookies.stored_header(p)
+
+    def test_empty_file_raises(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("  ", encoding="utf-8")
+            with self.assertRaises(cookies.StoredCredentialMissing):
+                cookies.stored_header(p)
+
+    def test_returns_pasted_header(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"
+            p.write_text("SID=abc; __Secure-1PSIDTS=old", encoding="utf-8")
+            self.assertEqual(cookies.stored_header(p), "SID=abc; __Secure-1PSIDTS=old")
+
+
+class TestAcquireDispatch(unittest.TestCase):
+    def test_live_no_profile_raises_noprofile(self):
+        with self.assertRaises(cookies.NoProfile):
+            cookies.acquire_cookie_header(None, method="live", platform="darwin")
+
+    def test_explicit_live_on_windows_raises_unsupported(self):
+        with self.assertRaises(cookies.LiveUnsupported):
+            cookies.acquire_cookie_header("Default", method="live", platform="win32")
+
+    def test_windows_unset_defaults_to_stored(self):
+        # No method set + Windows -> stored automatically (no profile.toml edit).
+        import tempfile, unittest.mock as m
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("SID=x", encoding="utf-8")
+            with m.patch.object(cookies, "DEFAULT_PATH", p), \
+                 m.patch.object(cookies, "load_auth_method", return_value=""):
+                got = cookies.acquire_cookie_header(None, platform="win32")
+        self.assertEqual(got, "SID=x")
+
+    def test_macos_unset_defaults_to_live(self):
+        # No method set + macOS + no profile -> live path -> NoProfile.
+        import unittest.mock as m
+        with m.patch.object(cookies, "load_auth_method", return_value=""):
+            with self.assertRaises(cookies.NoProfile):
+                cookies.acquire_cookie_header(None, platform="darwin")
+
+    def test_stored_ignores_profile(self):
+        import tempfile, unittest.mock as m
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "cookies.txt"; p.write_text("SID=x", encoding="utf-8")
+            with m.patch.object(cookies, "DEFAULT_PATH", p):
+                got = cookies.acquire_cookie_header(
+                    None, method="stored", platform="darwin")
+        self.assertEqual(got, "SID=x")
+
+    def test_load_auth_method_default_empty(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(cookies.load_auth_method(Path(d) / "nope.toml"), "")
+
+    def test_load_auth_method_reads_stored(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "profile.toml"
+            p.write_text('[auth]\nmethod = "stored"\n', encoding="utf-8")
+            self.assertEqual(cookies.load_auth_method(p), "stored")
+
+    def test_load_auth_method_bare_auth_key_degrades_to_empty(self):
+        # `auth = "live"` is valid TOML but the wrong shape (not a [auth] table).
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "profile.toml"
+            p.write_text('auth = "live"\n', encoding="utf-8")
+            self.assertEqual(cookies.load_auth_method(p), "")
+
+
+class TestResolveAccounts(unittest.TestCase):
+    def test_unsupported_os_returns_empty_list(self):
+        with patch.object(
+            cookies, "_live_config", side_effect=cookies.LiveUnsupported("x")
+        ):
+            self.assertEqual(cookies.resolve_accounts(), [])
 
 
 if __name__ == "__main__":

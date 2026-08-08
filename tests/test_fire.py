@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from fastform import cookies, fire
 from fastform.fire import ExitCode, decide_exit, load_profile
 from fastform.classify import Outcome
 
@@ -55,6 +56,27 @@ class TestLoadProfile(unittest.TestCase):
 
     def test_missing_file_is_none(self):
         self.assertIsNone(load_profile(Path(tempfile.mkdtemp()) / "nope.toml"))
+
+
+class TestFireAuthPreamble(unittest.TestCase):
+    def test_stored_missing_exits_config(self):
+        import io, contextlib, unittest.mock as m
+        buf = io.StringIO()
+        with m.patch("fastform.cookies.acquire_cookie_header",
+                     side_effect=cookies.StoredCredentialMissing("paste a header")), \
+             contextlib.redirect_stdout(buf):
+            code = fire.main(["-u", "https://docs.google.com/forms/d/e/ID/viewform"])
+        self.assertEqual(code, int(fire.ExitCode.CONFIG))
+        self.assertIn("paste", buf.getvalue())
+
+    def test_auth_expired_exits_auth(self):
+        import io, contextlib, unittest.mock as m
+        buf = io.StringIO()
+        with m.patch("fastform.cookies.acquire_cookie_header",
+                     side_effect=cookies.AuthExpired("re-capture")), \
+             contextlib.redirect_stdout(buf):
+            code = fire.main(["-u", "https://docs.google.com/forms/d/e/ID/viewform"])
+        self.assertEqual(code, int(fire.ExitCode.AUTH))
 
 
 if __name__ == "__main__":
