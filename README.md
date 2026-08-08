@@ -69,6 +69,35 @@ On first run macOS may prompt to let the tool read "Chrome Safe Storage" from
 the Keychain. Approve it — and do so well before you need to move fast, so the
 prompt is not what slows you down at go-time.
 
+### Authentication
+
+fastform gets your session cookie one of two ways, chosen by `[auth] method`
+in `config/profile.toml` (unset falls back to the platform default):
+
+| OS | live (default: macOS/Linux) | stored (default: Windows) |
+|---|---|---|
+| macOS | reads Chrome's cookie store live at fire time — nothing to do beyond picking a profile | opt-in; set `method = "stored"` |
+| Linux | same as macOS | opt-in; set `method = "stored"` |
+| Windows | not available (Chrome's app-bound encryption has no stdlib/openssl decrypt path) | the only option — no `profile.toml` edit needed |
+
+**live (macOS/Linux, the default):** nothing to set up beyond the Chrome
+profile above — every run reads a fresh cookie straight from Chrome.
+
+**stored (Windows, or portable/CI use on any OS):** paste a cookie header
+once, then verify it:
+
+```bash
+cp config/cookies.txt.example config/cookies.txt
+# paste your Cookie: header into config/cookies.txt, then:
+python3 tools/auth-check.py
+```
+
+`auth-check` confirms the pasted header authenticates and prints which account
+it resolves to. There is no auto-refresh yet — the stored header lasts **~20
+minutes** before Google rotates it stale, so re-paste it before each session.
+`config/cookies.txt` is gitignored and is full account access, not just
+Forms — never commit it or share it.
+
 ## Use
 
 Pass either the full `https://docs.google.com/forms/d/e/.../viewform` URL or a

@@ -13,3 +13,9 @@ skills-lock.json
 
 # Machine-specific; copy from config/profile.toml.example
 config/profile.toml
+
+# Personal answers; copy from config/answers.toml.example
+config/answers.toml
+
+# Manual spike, not part of the shipped tool
+tools/spike_rotate.py

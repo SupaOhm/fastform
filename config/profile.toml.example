@@ -24,3 +24,11 @@
 # be pinned like any other.
 
 # profile =
+
+# [auth] method selects how cookies are obtained:
+#   "live"   — decrypt Chrome's store at run time (macOS/Linux only)
+#   "stored" — read config/cookies.txt (any OS incl. Windows)
+# Leave it unset for the platform default: live on macOS/Linux, stored on
+# Windows (so on Windows you just paste config/cookies.txt — no edit here).
+# [auth]
+# method = "stored"

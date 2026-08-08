@@ -1,0 +1,8 @@
+# STORED CREDENTIAL — NEVER COMMIT A REAL ONE (this is config/cookies.txt).
+# It is full Google account access, not just Forms. Treat it like a password.
+#
+# Capture (any OS): Chrome (signed in) -> open a Google Form -> DevTools ->
+# Network -> click a docs.google.com request -> copy the whole "Cookie:" request
+# header -> paste it into config/cookies.txt (one line). Then:
+#   python3 tools/auth-check.py
+# to confirm it authenticates and see which account it is.
