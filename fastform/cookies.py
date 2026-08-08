@@ -147,10 +147,13 @@ def _macos_secret() -> str:
 def _linux_secret(*, run=subprocess.run) -> str:
     """Chrome's Linux encryption password: from the Secret Service if present,
     else the hardcoded "peanuts" used for v10 cookies with no keyring."""
-    proc = run(
-        ["secret-tool", "lookup", "application", "chrome"],
-        capture_output=True, text=True, timeout=30,
-    )
+    try:
+        proc = run(
+            ["secret-tool", "lookup", "application", "chrome"],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return "peanuts"
     if proc.returncode == 0 and proc.stdout.strip():
         return proc.stdout.strip()
     return "peanuts"
@@ -313,7 +316,10 @@ def resolve_accounts(root: Path | None = None) -> list[tuple[ChromeProfile, str 
     profile holds; this turns "Profile 6" into an email they can recognise. A
     profile whose cookies no longer authenticate resolves to None.
     """
-    cfg = _live_config(sys.platform)
+    try:
+        cfg = _live_config(sys.platform)
+    except LiveUnsupported:
+        return []
     resolved = []
     for prof in list_profiles(root):
         try:
@@ -342,7 +348,8 @@ def load_auth_method(path: Path | None = None) -> str:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return ""
-    method = data.get("auth", {}).get("method", "")
+    auth = data.get("auth")
+    method = auth.get("method", "") if isinstance(auth, dict) else ""
     return method if method in ("live", "stored") else ""
 
 

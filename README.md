@@ -3,7 +3,8 @@
 Submits a Google Form fast, by POSTing directly to `formResponse` instead of
 driving a browser. A rendered fill takes 2–5s; the direct POST is ~300ms.
 
-Stdlib only, Python 3.11+ (developed on 3.14). macOS.
+Stdlib only, Python 3.11+ (developed on 3.14). Live cookie reads on macOS/Linux;
+stored (paste-once) auth works on any OS, including Windows.
 
 - Design: `docs/superpowers/specs/2026-08-05-fastform-design.md`
 - Plan: `docs/superpowers/plans/2026-08-05-fastform-phases-0-4.md`
@@ -17,8 +18,11 @@ warm connection — then reads the reply to decide what actually happened.
 
 The one thing it will not do is fake your session. Google rotates the Chrome
 session token every few minutes, so a copied cookie header is dead within
-minutes. fastform instead reads Chrome's own cookie store **live, at fire time**.
-That is why the setup below is about Chrome, not about pasting a token.
+minutes. On macOS/Linux (the default), fastform instead reads Chrome's own
+cookie store **live, at fire time** — that is why the setup below is about
+Chrome, not about pasting a token. A pasted-header ("stored") mode also exists
+for Windows or portable/CI use; see [Authentication](#authentication) for how
+the two modes differ and their tradeoffs.
 
 ## Setup
 

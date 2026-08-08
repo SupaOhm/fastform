@@ -257,6 +257,18 @@ class TestLinuxSecret(unittest.TestCase):
         got = cookies._linux_secret(run=lambda *a, **k: P())
         self.assertEqual(got, "peanuts")
 
+    def test_missing_binary_falls_back_to_peanuts(self):
+        def boom(*a, **k):
+            raise FileNotFoundError()
+        got = cookies._linux_secret(run=boom)
+        self.assertEqual(got, "peanuts")
+
+    def test_hung_binary_falls_back_to_peanuts(self):
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="secret-tool", timeout=30)
+        got = cookies._linux_secret(run=boom)
+        self.assertEqual(got, "peanuts")
+
 
 class TestCookieHeaderRequiresProfile(unittest.TestCase):
     def test_profile_is_a_required_positional_argument(self):
@@ -346,6 +358,22 @@ class TestAcquireDispatch(unittest.TestCase):
             p = Path(d) / "profile.toml"
             p.write_text('[auth]\nmethod = "stored"\n', encoding="utf-8")
             self.assertEqual(cookies.load_auth_method(p), "stored")
+
+    def test_load_auth_method_bare_auth_key_degrades_to_empty(self):
+        # `auth = "live"` is valid TOML but the wrong shape (not a [auth] table).
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "profile.toml"
+            p.write_text('auth = "live"\n', encoding="utf-8")
+            self.assertEqual(cookies.load_auth_method(p), "")
+
+
+class TestResolveAccounts(unittest.TestCase):
+    def test_unsupported_os_returns_empty_list(self):
+        with patch.object(
+            cookies, "_live_config", side_effect=cookies.LiveUnsupported("x")
+        ):
+            self.assertEqual(cookies.resolve_accounts(), [])
 
 
 if __name__ == "__main__":
