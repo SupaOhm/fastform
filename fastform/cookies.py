@@ -1,10 +1,13 @@
-"""Google auth cookies: read them live from Chrome, or load a manual override.
+"""Google auth cookies: read them live from Chrome, or from a stored header.
 
 A Cookie header captured by hand dies within minutes — Chrome rotates
 `__Secure-1PSIDTS` continuously, and the snapshot stops authenticating once it
-does (measured: dead across all of Google within twenty minutes). So the real
-source is `cookie_header_from_chrome()`, which decrypts Chrome's live store at
-call time. `load()` remains only as a manual override for a hand-pasted header.
+does (measured: dead across all of Google within twenty minutes). So the
+default source is `cookie_header_from_chrome()`, which decrypts Chrome's live
+store at call time. `load()`/`stored_header()` is the supported **stored**
+auth backend — the Windows default (live reads have no decrypt path there)
+and the documented portable/CI path elsewhere — reached via
+`acquire_cookie_header`, not merely a manual fallback.
 """
 
 import hashlib

@@ -25,9 +25,10 @@ narrow and evidence-driven.
 ## What this is
 
 A tool that submits a Google Form fast by POSTing directly to `.../formResponse`
-instead of rendering and filling the page in a browser (~300ms vs 2–5s). macOS
-only, Python 3.11+ (developed on 3.14), **stdlib only** — no third-party packages
-anywhere in `fastform/`. Tests use `unittest`, not pytest.
+instead of rendering and filling the page in a browser (~300ms vs 2–5s).
+macOS/Linux for live cookie reads; stored (paste-once) auth on any OS incl.
+Windows. Python 3.11+ (developed on 3.14), **stdlib only** — no third-party
+packages anywhere in `fastform/`. Tests use `unittest`, not pytest.
 
 ## Platform Constraints
 
@@ -45,45 +46,52 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest tests.test_classify -v
 python3 -m unittest tests.test_classify.TestClassifyRealFixtures.test_success_is_recorded
 
-# Run the tool (the only entrypoint). Needs a Chrome profile — see below.
+# Run the tool (primary entrypoint; see README Status for the others).
 python3 -m fastform.fire --url <viewform-url> --profile "Profile 1"
 
 # List signed-in Chrome profiles and their accounts (setup-time helper)
 python3 -c "from fastform import cookies; [print(f'{p.name}: {e}') for p,e in cookies.resolve_accounts()]"
 ```
 
-Note: the README references `tools/dryrun.py`; that file was never built. `fire`
-is the only runnable entrypoint.
+Runnable entrypoints: `fastform/fire.py` (primary, single-shot submit) and
+`fastform/race.py` (scheduled multi-attempt), plus the `tools/` scripts —
+`dryrun`, `calibrate`, `probe`, `scaffold`, `auth-check`.
 
 ## Authoritative design docs
 
 `docs/superpowers/specs/2026-08-05-fastform-design.md` (design + rationale) and
 `docs/superpowers/plans/2026-08-05-fastform-phases-0-4.md` (task-by-task build).
 **Read these before non-trivial changes** — they carry the reasoning and the
-measured evidence behind decisions that otherwise look arbitrary. Only Phases
-0–4 are built (the pipeline below + the `fire` CLI). Phases 5–8 (calibration,
-retry discipline, the clipboard/hold daemon) are unbuilt and specced there.
+measured evidence behind decisions that otherwise look arbitrary. Built and
+tested: the pipeline below + `fire` (Phases 0–4), plus `race` (scheduled
+multi-attempt), `calibrate`, `probe`, and `scaffold`. Unbuilt: the
+clipboard/hold daemon (`intake.py`/`tui.py`/`daemon.py`) and cookie
+auto-refresh. See `README.md` Status for the current, authoritative list.
 
-## Architecture: a pure pipeline behind one CLI
+## Architecture: a pure pipeline behind two orchestrators
 
-Data flows through independent modules, each a pure-ish function of its input,
-wired together only in `fire.py`. This separation is deliberate — every stage is
-testable with no network.
+Data flows through independent modules, each a pure-ish function of its input.
+`fire.py` and `race.py` each independently wire the pipeline together and
+decide whether to send — `race` is a second orchestrator, not a caller of
+`fire`. This separation is deliberate — every stage is testable with no
+network.
 
 ```
-cookies.py   Chrome cookie store        -> Cookie header string
-parse.py     form HTML                  -> FormSpec (+ sign-in state, hidden inputs)
-match.py     FormSpec + answers.toml    -> FilledForm (pairs, gaps, blockers, confidence)
-compile.py   FilledForm                 -> RequestBlob (body + headers)
-transport.py RequestBlob                -> Response (one warm connection, reused)
-classify.py  Response bytes             -> Outcome enum
-fire.py      orchestrates all the above, the ONLY place touching network + domain together
+resolve.py   forms.gle short link          -> resolved viewform URL
+cookies.py   Chrome cookie store           -> Cookie header string
+parse.py     form HTML                     -> FormSpec (+ sign-in state, hidden inputs)
+match.py     FormSpec + answers.toml       -> FilledForm (pairs, gaps, blockers, confidence)
+compile.py   FilledForm                    -> RequestBlob (body + headers)
+transport.py RequestBlob                   -> Response (one warm connection, reused)
+classify.py  Response bytes                -> Outcome enum
+fire.py      orchestrates all the above; single-shot send, no retry
+race.py      orchestrates all the above; scheduled, bounded multi-attempt send
 ```
 
 Boundaries that matter: `parse` makes no policy decisions and no network calls;
 `transport` doesn't know what a form is; `classify` is a pure function over
-`(status, location, body)`; `fire` is the only module that decides whether to
-send. Keep it that way.
+`(status, location, body)`; whether to send is decided independently by `fire`
+(single-shot) and `race` (bounded retry, its own guards). Keep it that way.
 
 ## Non-obvious facts about Google Forms (all measured, not assumed)
 
@@ -95,7 +103,10 @@ will reintroduce bugs that already cost real debugging:
   continuously; a copied header is dead across all of Google within ~20 min. So
   `cookies.py` reads Chrome's store **live at call time** (Keychain secret →
   PBKDF2-HMAC-SHA1 → AES-128-CBC via an `openssl` subprocess). Never cache a
-  header. `cookies.load()` (static file) exists only as a manual override.
+  header. `cookies.load()`/`stored_header()` (static file, reached via
+  `acquire_cookie_header`) is the supported **stored** auth backend — the
+  Windows default and the documented portable/CI path, not merely a manual
+  fallback.
 - **The POST needs `token` and `tag`** — per-page-load hidden inputs, and they
   are **HTML-escaped in the page** (unescape before re-encoding, or you get a
   400 that looks like an auth bug). Not reCAPTCHA; scraped by `parse.py`.

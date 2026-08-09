@@ -257,7 +257,7 @@ Built and tested end to end against a real form:
 - **`race`** — scheduled, pre-warmed, bounded-retry firing (Phase 6 discipline).
 - **`calibrate`** — warm-vs-cold latency profiling (Phase 5, experiment E7).
 - **`probe`** — GET-only rate-limit check for the race interval (Phase 5, E8).
-- **`forms.gle` links** — resolved automatically across all four entrypoints.
+- **`forms.gle` links** — resolved automatically across every entrypoint.
 - **`scaffold`** — generate `answers.toml` from the form (stub or interactive).
 
 Not yet built: the rest of Phase 5's long-running experiments — connection
