@@ -5,7 +5,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import calibrate  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import FakeConnection, resp, LITERAL_BANK  # noqa: E402
+import unittest.mock as _m  # noqa: E402
 from fastform.classify import Outcome  # noqa: E402
+
+_CFIX = Path(__file__).resolve().parent.parent / "fixtures"
+_CURL = "https://docs.google.com/forms/d/e/TESTID/viewform"
 
 
 class TestPercentiles(unittest.TestCase):
@@ -79,6 +85,21 @@ class TestCliHelp(unittest.TestCase):
         out = buf.getvalue()
         for flag in ("--url", "--samples", "--profile", "--yes"):
             self.assertIn(flag, out)
+
+
+class TestOneSample(unittest.TestCase):
+    def test_returns_latency_and_outcome(self):
+        fake = FakeConnection(get=resp(200, body=(_CFIX / "f3-viewform.html").read_bytes()),
+                              send=resp(200, body=(_CFIX / "resp-success.bin").read_bytes()))
+        with _m.patch("fastform.match.load_bank", return_value=LITERAL_BANK):
+            result = calibrate._one_sample(fake, "SID=x", _CURL)
+        self.assertIsNotNone(result)
+        _ms, outcome = result
+        self.assertEqual(outcome, Outcome.RECORDED)
+
+    def test_socket_error_returns_none(self):
+        fake = FakeConnection(get=OSError("boom"))
+        self.assertIsNone(calibrate._one_sample(fake, "SID=x", _CURL))
 
 
 if __name__ == "__main__":
