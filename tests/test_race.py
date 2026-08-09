@@ -1,12 +1,25 @@
 import contextlib
 import io
+import sys
 import unittest
+import unittest.mock as m
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastform import race
 from fastform.classify import Outcome
 from fastform.fire import ExitCode
 from fastform.race import Action, Signal
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import FakeConnection, resp, LITERAL_BANK  # noqa: E402
+
+RFIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+RURL = "https://docs.google.com/forms/d/e/TESTID/viewform"
+
+
+def _rf(name):
+    return (RFIXTURES / name).read_bytes()
 
 
 class TestParseTargetTime(unittest.TestCase):
@@ -177,6 +190,60 @@ class TestSendLeadCli(unittest.TestCase):
             ])
         self.assertEqual(code, int(ExitCode.CONFIG))
         self.assertIn("send-lead", buf.getvalue())
+
+
+class TestAttempt(unittest.TestCase):
+    """race._attempt() is the deliberately multi-shot GET-then-maybe-POST cycle.
+    Every non-send branch must issue ZERO sends; the two send branches issue
+    exactly one. conn is a plain parameter, so no monkeypatch is needed for it —
+    only match.load_bank is patched (no config read)."""
+
+    def _attempt(self, fake, *, force=False):
+        with m.patch("fastform.match.load_bank", return_value=LITERAL_BANK):
+            return race._attempt(fake, "SID=test", RURL, force)
+
+    def test_get_oserror_is_not_open_no_send(self):
+        fake = FakeConnection(get=OSError("reset"))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_signed_out_is_auth_no_send(self):
+        fake = FakeConnection(get=resp(200, body=b'<div data-sign-in-to-continue="true"></div>'))
+        self.assertEqual(self._attempt(fake), (False, Signal.AUTH))
+        self.assertNotIn("send", fake.calls)
+
+    def test_not_parseable_is_not_open_no_send(self):
+        fake = FakeConnection(get=resp(200, body=b"<html>closed</html>"))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_blockers_are_blocked_no_send(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f4-viewform.html")))
+        self.assertEqual(self._attempt(fake), (False, Signal.BLOCKED))
+        self.assertNotIn("send", fake.calls)
+
+    def test_gaps_without_force_are_blocked_no_send(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")))
+        self.assertEqual(self._attempt(fake, force=False), (False, Signal.BLOCKED))
+        self.assertNotIn("send", fake.calls)
+
+    def test_missing_token_is_not_open_no_send(self):
+        body = b"<script>var FB_PUBLIC_LOAD_DATA_ = [null,[null,[]]];</script>"
+        fake = FakeConnection(get=resp(200, body=body))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_send_oserror_is_unknown_attempted_once(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")),
+                              send=OSError("timeout"))
+        self.assertEqual(self._attempt(fake, force=True), (True, Signal.UNKNOWN))
+        self.assertEqual(fake.calls.count("send"), 1)
+
+    def test_send_success_is_recorded_once(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")),
+                              send=resp(200, body=_rf("resp-success.bin")))
+        self.assertEqual(self._attempt(fake, force=True), (True, Signal.RECORDED))
+        self.assertEqual(fake.calls.count("send"), 1)
 
 
 if __name__ == "__main__":
