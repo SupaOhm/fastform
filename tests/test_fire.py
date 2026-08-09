@@ -218,5 +218,32 @@ class TestFirePreambleExits(unittest.TestCase):
         WC.assert_not_called()
 
 
+class TestOpenInBrowser(unittest.TestCase):
+    def test_macos_uses_open(self):
+        with m.patch("fastform.fire.subprocess.Popen") as popen:
+            fire.open_in_browser("https://x", platform="darwin")
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], ["open", "https://x"])
+
+    def test_linux_uses_xdg_open(self):
+        with m.patch("fastform.fire.subprocess.Popen") as popen:
+            fire.open_in_browser("https://x", platform="linux")
+        self.assertEqual(popen.call_args.args[0], ["xdg-open", "https://x"])
+
+    def test_windows_uses_start(self):
+        with m.patch("fastform.fire.subprocess.Popen") as popen:
+            fire.open_in_browser("https://x", platform="win32")
+        self.assertEqual(popen.call_args.args[0][:3], ["cmd", "/c", "start"])
+
+    def test_unknown_platform_opens_nothing(self):
+        with m.patch("fastform.fire.subprocess.Popen") as popen:
+            fire.open_in_browser("https://x", platform="sunos5")
+        popen.assert_not_called()
+
+    def test_missing_launcher_is_swallowed(self):
+        with m.patch("fastform.fire.subprocess.Popen", side_effect=FileNotFoundError()):
+            fire.open_in_browser("https://x", platform="linux")  # must not raise
+
+
 if __name__ == "__main__":
     unittest.main()

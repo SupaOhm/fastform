@@ -62,12 +62,26 @@ def load_profile(path: Path | None = None) -> str | None:
     return value or None
 
 
-def open_in_browser(url: str) -> None:
-    """Start the browser fallback loading in parallel. Costs nothing if unused."""
+def _browser_argv(url: str, platform: str) -> list[str] | None:
+    """The launcher argv for opening `url` on this OS, or None if none is known."""
+    if platform == "darwin":
+        return ["open", url]
+    if platform.startswith("linux"):
+        return ["xdg-open", url]
+    if platform == "win32":
+        return ["cmd", "/c", "start", "", url]
+    return None
+
+
+def open_in_browser(url: str, platform: str = sys.platform) -> None:
+    """Start the browser fallback loading in parallel. Costs nothing if unused,
+    and never raises — an unknown OS or a missing launcher just means no tab
+    opens (macOS behaviour is unchanged: `open`)."""
+    argv = _browser_argv(url, platform)
+    if argv is None:
+        return
     try:
-        subprocess.Popen(
-            ["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
