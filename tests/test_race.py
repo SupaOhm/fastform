@@ -218,8 +218,10 @@ class TestAttempt(unittest.TestCase):
         self.assertNotIn("send", fake.calls)
 
     def test_blockers_are_blocked_no_send(self):
+        # force=True neutralizes the gaps arm (filled.gaps and not force),
+        # so BLOCKED can only come from filled.blockers.
         fake = FakeConnection(get=resp(200, body=_rf("f4-viewform.html")))
-        self.assertEqual(self._attempt(fake), (False, Signal.BLOCKED))
+        self.assertEqual(self._attempt(fake, force=True), (False, Signal.BLOCKED))
         self.assertNotIn("send", fake.calls)
 
     def test_gaps_without_force_are_blocked_no_send(self):
