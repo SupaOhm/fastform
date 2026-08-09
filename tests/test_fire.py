@@ -6,6 +6,21 @@ from fastform import cookies, fire
 from fastform.fire import ExitCode, decide_exit, load_profile
 from fastform.classify import Outcome
 
+import contextlib
+import io
+import sys
+import unittest.mock as m
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import FakeConnection, resp, LITERAL_BANK  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+URL = "https://docs.google.com/forms/d/e/TESTID/viewform"
+
+
+def _f(name):
+    return (FIXTURES / name).read_bytes()
+
 
 class TestDecideExit(unittest.TestCase):
     def test_recorded_is_success(self):
@@ -77,6 +92,130 @@ class TestFireAuthPreamble(unittest.TestCase):
              contextlib.redirect_stdout(buf):
             code = fire.main(["-u", "https://docs.google.com/forms/d/e/ID/viewform"])
         self.assertEqual(code, int(fire.ExitCode.AUTH))
+
+
+class TestFireControlFlow(unittest.TestCase):
+    """Drive the real fire.main() through every branch with a FakeConnection.
+    Asserts the ordered call log (stronger than a send counter) and exit code.
+    No socket, no Chrome store, no browser: WarmConnection, match.load_bank and
+    cookies.acquire_cookie_header are patched, and --no-browser is passed."""
+
+    def _run(self, fake, extra_args=()):
+        with m.patch("fastform.fire.WarmConnection", return_value=fake), \
+             m.patch("fastform.match.load_bank", return_value=LITERAL_BANK), \
+             m.patch("fastform.cookies.acquire_cookie_header", return_value="SID=test"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            code = fire.main(["-u", URL, "--no-browser", *extra_args])
+        return code, fake.calls
+
+    # --- happy paths: exactly one send, outcome routed through real classify ---
+    def test_recorded_sends_once_and_exits_ok(self):
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")),
+                              send=resp(200, body=_f("resp-success.bin")))
+        code, calls = self._run(fake, ["--force"])
+        self.assertEqual(code, int(ExitCode.OK))
+        self.assertEqual(calls, ["connect", "get", "send", "close"])
+
+    def test_rejected_sends_once_and_exits_rejected(self):
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")),
+                              send=resp(400, body=_f("resp-rejected.bin")))
+        code, calls = self._run(fake, ["--force"])
+        self.assertEqual(code, int(ExitCode.REJECTED))
+        self.assertEqual(calls, ["connect", "get", "send", "close"])
+
+    def test_closed_response_sends_once_and_exits_closed(self):
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")),
+                              send=resp(200, body=_f("resp-closed.bin")))
+        code, calls = self._run(fake, ["--force"])
+        self.assertEqual(code, int(ExitCode.CLOSED))
+        self.assertEqual(calls, ["connect", "get", "send", "close"])
+
+    # --- pre-send early returns: ZERO sends ---
+    def test_signed_out_does_not_send(self):
+        fake = FakeConnection(get=resp(200, body=b'<div data-sign-in-to-continue="true"></div>'))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.AUTH))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    def test_not_parseable_does_not_send(self):
+        fake = FakeConnection(get=resp(200, body=b"<html>closed</html>"))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.NOT_PARSEABLE))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    def test_blockers_do_not_send(self):
+        # f4 has a file-upload question -> filled.blockers -> return before send.
+        fake = FakeConnection(get=resp(200, body=_f("f4-viewform.html")))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.GAPS))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    def test_gaps_without_force_do_not_send(self):
+        # f3 required questions unmatched by LITERAL_BANK, no --force -> GAPS.
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.GAPS))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    def test_missing_token_does_not_send(self):
+        # Parseable (zero questions) but no token/tag hidden inputs -> MissingToken.
+        body = b"<script>var FB_PUBLIC_LOAD_DATA_ = [null,[null,[]]];</script>"
+        fake = FakeConnection(get=resp(200, body=body))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.NOT_PARSEABLE))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    # --- socket failures: the duplicate-submission guards ---
+    def test_connect_failure_is_undetermined_zero_sends(self):
+        fake = FakeConnection(connect=OSError("no route"))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.UNDETERMINED))
+        self.assertEqual(calls, ["connect", "close"])
+
+    def test_get_failure_is_undetermined_zero_sends(self):
+        fake = FakeConnection(get=OSError("reset"))
+        code, calls = self._run(fake)
+        self.assertEqual(code, int(ExitCode.UNDETERMINED))
+        self.assertEqual(calls, ["connect", "get", "close"])
+
+    def test_send_failure_is_undetermined_and_never_resends(self):
+        # THE load-bearing test: the send is issued exactly once; a lost reply
+        # must NOT trigger a resend. If someone wraps conn.send in a retry loop,
+        # this call log grows a second "send" and this test fails.
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")),
+                              send=OSError("timeout"))
+        code, calls = self._run(fake, ["--force"])
+        self.assertEqual(code, int(ExitCode.UNDETERMINED))
+        self.assertEqual(calls, ["connect", "get", "send", "close"])
+        self.assertEqual(calls.count("send"), 1)
+
+
+class TestFirePreambleExits(unittest.TestCase):
+    """M2: the cookie-acquisition preamble branches return the right exit code
+    and never construct a connection."""
+
+    def _run_raising(self, exc):
+        with m.patch("fastform.fire.WarmConnection") as WC, \
+             m.patch("fastform.cookies.acquire_cookie_header", side_effect=exc), \
+             m.patch("fastform.cookies.resolve_accounts", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            code = fire.main(["-u", URL, "--no-browser"])
+        return code, WC
+
+    def test_no_profile_exits_config_without_connecting(self):
+        code, WC = self._run_raising(cookies.NoProfile("no profile"))
+        self.assertEqual(code, int(ExitCode.CONFIG))
+        WC.assert_not_called()
+
+    def test_live_unsupported_exits_config_without_connecting(self):
+        code, WC = self._run_raising(cookies.LiveUnsupported("windows"))
+        self.assertEqual(code, int(ExitCode.CONFIG))
+        WC.assert_not_called()
+
+    def test_generic_cookie_error_exits_config_without_connecting(self):
+        code, WC = self._run_raising(cookies.ChromeCookieError("boom"))
+        self.assertEqual(code, int(ExitCode.CONFIG))
+        WC.assert_not_called()
 
 
 if __name__ == "__main__":
