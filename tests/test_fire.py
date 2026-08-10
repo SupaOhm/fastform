@@ -75,7 +75,6 @@ class TestLoadProfile(unittest.TestCase):
 
 class TestFireAuthPreamble(unittest.TestCase):
     def test_stored_missing_exits_config(self):
-        import io, contextlib, unittest.mock as m
         buf = io.StringIO()
         with m.patch("fastform.cookies.acquire_cookie_header",
                      side_effect=cookies.StoredCredentialMissing("paste a header")), \
@@ -85,7 +84,6 @@ class TestFireAuthPreamble(unittest.TestCase):
         self.assertIn("paste", buf.getvalue())
 
     def test_auth_expired_exits_auth(self):
-        import io, contextlib, unittest.mock as m
         buf = io.StringIO()
         with m.patch("fastform.cookies.acquire_cookie_header",
                      side_effect=cookies.AuthExpired("re-capture")), \
@@ -101,11 +99,18 @@ class TestFireControlFlow(unittest.TestCase):
     cookies.acquire_cookie_header are patched, and --no-browser is passed."""
 
     def _run(self, fake, extra_args=()):
+        # Every case here passes --no-browser, so open_in_browser must never
+        # fire; asserting that here is what would catch the
+        # `if not args.no_browser:` guard being removed from fire.py (it was,
+        # in review, and the suite stayed green while spawning real browser
+        # subprocesses — this assertion is the fix for that gap).
         with m.patch("fastform.fire.WarmConnection", return_value=fake), \
              m.patch("fastform.match.load_bank", return_value=LITERAL_BANK), \
              m.patch("fastform.cookies.acquire_cookie_header", return_value="SID=test"), \
+             m.patch("fastform.fire.open_in_browser") as browser, \
              contextlib.redirect_stdout(io.StringIO()):
             code = fire.main(["-u", URL, "--no-browser", *extra_args])
+        browser.assert_not_called()
         return code, fake.calls
 
     # --- happy paths: exactly one send, outcome routed through real classify ---
@@ -145,8 +150,12 @@ class TestFireControlFlow(unittest.TestCase):
 
     def test_blockers_do_not_send(self):
         # f4 has a file-upload question -> filled.blockers -> return before send.
+        # --force neutralizes the gaps arm (filled.gaps and not args.force), so
+        # GAPS can only come from the blockers arm here — without --force, f4's
+        # unmatched required questions alone would produce the same exit code
+        # and this test would pass even if the blockers guard were deleted.
         fake = FakeConnection(get=resp(200, body=_f("f4-viewform.html")))
-        code, calls = self._run(fake)
+        code, calls = self._run(fake, ["--force"])
         self.assertEqual(code, int(ExitCode.GAPS))
         self.assertEqual(calls, ["connect", "get", "close"])
 
@@ -189,31 +198,57 @@ class TestFireControlFlow(unittest.TestCase):
         self.assertEqual(calls, ["connect", "get", "send", "close"])
         self.assertEqual(calls.count("send"), 1)
 
+    def test_no_browser_omitted_opens_the_browser(self):
+        # Does not use _run (which always passes --no-browser and asserts
+        # open_in_browser was NOT called). This is the counterpart: omit the
+        # flag on a happy path and assert the real call site — fire.py calls
+        # open_in_browser(args.url), leaving `platform` at its default binding
+        # — actually fires, with the resolved URL.
+        fake = FakeConnection(get=resp(200, body=_f("f3-viewform.html")),
+                              send=resp(200, body=_f("resp-success.bin")))
+        with m.patch("fastform.fire.WarmConnection", return_value=fake), \
+             m.patch("fastform.match.load_bank", return_value=LITERAL_BANK), \
+             m.patch("fastform.cookies.acquire_cookie_header", return_value="SID=test"), \
+             m.patch("fastform.fire.open_in_browser") as browser, \
+             contextlib.redirect_stdout(io.StringIO()):
+            code = fire.main(["-u", URL, "--force"])
+        self.assertEqual(code, int(ExitCode.OK))
+        browser.assert_called_once_with(URL)
+
 
 class TestFirePreambleExits(unittest.TestCase):
     """M2: the cookie-acquisition preamble branches return the right exit code
     and never construct a connection."""
 
-    def _run_raising(self, exc):
+    def _run_raising(self, exc, accounts=()):
+        buf = io.StringIO()
         with m.patch("fastform.fire.WarmConnection") as WC, \
              m.patch("fastform.cookies.acquire_cookie_header", side_effect=exc), \
-             m.patch("fastform.cookies.resolve_accounts", return_value=[]), \
-             contextlib.redirect_stdout(io.StringIO()):
+             m.patch("fastform.cookies.resolve_accounts", return_value=list(accounts)), \
+             contextlib.redirect_stdout(buf):
             code = fire.main(["-u", URL, "--no-browser"])
-        return code, WC
+        return code, WC, buf
 
     def test_no_profile_exits_config_without_connecting(self):
-        code, WC = self._run_raising(cookies.NoProfile("no profile"))
+        # A small, real account list so the listing loop (and its nested
+        # except cookies.ChromeCookieError) actually runs, not just the []
+        # early-exit case.
+        accounts = [
+            (cookies.ChromeProfile("Profile 1", Path("/tmp/Profile 1"), 42), "a@example.com"),
+            (cookies.ChromeProfile("Profile 2", Path("/tmp/Profile 2"), 7), None),
+        ]
+        code, WC, buf = self._run_raising(cookies.NoProfile("no profile"), accounts=accounts)
         self.assertEqual(code, int(ExitCode.CONFIG))
         WC.assert_not_called()
+        self.assertIn("Profile 1", buf.getvalue())
 
     def test_live_unsupported_exits_config_without_connecting(self):
-        code, WC = self._run_raising(cookies.LiveUnsupported("windows"))
+        code, WC, _buf = self._run_raising(cookies.LiveUnsupported("windows"))
         self.assertEqual(code, int(ExitCode.CONFIG))
         WC.assert_not_called()
 
     def test_generic_cookie_error_exits_config_without_connecting(self):
-        code, WC = self._run_raising(cookies.ChromeCookieError("boom"))
+        code, WC, _buf = self._run_raising(cookies.ChromeCookieError("boom"))
         self.assertEqual(code, int(ExitCode.CONFIG))
         WC.assert_not_called()
 

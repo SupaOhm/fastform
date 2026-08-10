@@ -5,7 +5,6 @@ import unittest
 import unittest.mock as m
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest import mock
 
 from fastform import race
 from fastform.classify import Outcome
@@ -196,7 +195,7 @@ class TestSendLeadCli(unittest.TestCase):
     def test_send_lead_over_lead_exits_config(self):
         future = (self.FIXED_NOW + timedelta(hours=1)).strftime("%H:%M:%S")
         buf = io.StringIO()
-        with mock.patch.object(race, "datetime", self._FixedClock), \
+        with m.patch.object(race, "datetime", self._FixedClock), \
              contextlib.redirect_stdout(buf):
             code = race.main([
                 "-u", "https://docs.google.com/forms/d/e/ID/viewform",

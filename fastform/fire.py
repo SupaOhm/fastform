@@ -76,7 +76,11 @@ def _browser_argv(url: str, platform: str) -> list[str] | None:
 def open_in_browser(url: str, platform: str = sys.platform) -> None:
     """Start the browser fallback loading in parallel. Costs nothing if unused,
     and never raises — an unknown OS or a missing launcher just means no tab
-    opens (macOS behaviour is unchanged: `open`)."""
+    opens (macOS behaviour is unchanged: `open`).
+
+    `platform` is bound to `sys.platform` at import time, not per-call — that's
+    intentional and benign, since the OS a process runs on is a build constant.
+    """
     argv = _browser_argv(url, platform)
     if argv is None:
         return

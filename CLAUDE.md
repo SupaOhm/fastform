@@ -32,9 +32,13 @@ packages anywhere in `fastform/`. Tests use `unittest`, not pytest.
 
 ## Platform Constraints
 
-This project has macOS-specific code paths (see `cookies.py`). When adding or
-reviewing features, explicitly note any OS-specific assumptions and keep them
-isolated behind a platform check rather than scattered through modules.
+Cross-platform by design, not macOS-only. `cookies.py` live-reads Chrome's
+cookie store on macOS (Keychain secret) and Linux (`secret-tool`), and defaults
+Windows to the stored (paste-once) auth method since there is no live-read
+backend for it; `fire.py` opens the browser fallback with `open` (macOS),
+`xdg-open` (Linux), or `cmd /c start` (Windows). When adding or reviewing
+features, explicitly note any OS-specific assumptions and keep them isolated
+behind a platform check rather than scattered through modules.
 
 ## Commands
 
@@ -64,7 +68,7 @@ Runnable entrypoints: `fastform/fire.py` (primary, single-shot submit) and
 **Read these before non-trivial changes** — they carry the reasoning and the
 measured evidence behind decisions that otherwise look arbitrary. Built and
 tested: the pipeline below + `fire` (Phases 0–4), plus `race` (scheduled
-multi-attempt), `calibrate`, `probe`, and `scaffold`. Unbuilt: the
+multi-attempt), `dryrun`, `calibrate`, `probe`, and `scaffold`. Unbuilt: the
 clipboard/hold daemon (`intake.py`/`tui.py`/`daemon.py`) and cookie
 auto-refresh. See `README.md` Status for the current, authoritative list.
 
