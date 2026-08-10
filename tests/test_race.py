@@ -5,6 +5,7 @@ import unittest
 import unittest.mock as m
 from datetime import datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 from fastform import race
 from fastform.classify import Outcome
@@ -179,11 +180,24 @@ class TestSendLeadCli(unittest.TestCase):
             race.main(["--help"])
         self.assertIn("--send-lead", buf.getvalue())
 
+    # A fixed midday "now". The CLI takes HH:MM:SS with no date and resolves it
+    # against today, so a now+1h target computed near 23:59 wraps past midnight
+    # and is rejected as "already past" — the test would then fail on the BAD TIME
+    # branch instead of reaching the send-lead check it exists to verify.
+    # Pinning FIXED_NOW near 23:59 makes this test fail again — that is the
+    # proof the patch really drives race.py's clock, not a regression.
+    FIXED_NOW = datetime(2026, 8, 9, 12, 0, 0)
+
+    class _FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return TestSendLeadCli.FIXED_NOW
+
     def test_send_lead_over_lead_exits_config(self):
-        # target far in the future so main returns at validation, no real wait.
-        future = (datetime.now() + timedelta(hours=1)).strftime("%H:%M:%S")
+        future = (self.FIXED_NOW + timedelta(hours=1)).strftime("%H:%M:%S")
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with mock.patch.object(race, "datetime", self._FixedClock), \
+             contextlib.redirect_stdout(buf):
             code = race.main([
                 "-u", "https://docs.google.com/forms/d/e/ID/viewform",
                 "-t", future, "-p", "Profile 1", "-l", "30", "-s", "40",
