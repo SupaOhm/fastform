@@ -18,14 +18,21 @@ Captured from real submissions to F1. These are ground truth for classify.py.
   "Your response has been recorded."
 - `resp-rejected.bin` — HTTP 400, form re-rendered: `<form action=...formResponse>`,
   `role="listitem"` x3, `name="token"` all present.
+- `resp-closed.bin`   — the `/closedform` landing page body, captured by following
+  the redirect a closed form answers with. Contains `closedform`; no
+  `FB_PUBLIC_LOAD_DATA_`, no `<form action>`, no `vHW8K`.
 
-Not captured, because the states do not exist:
+  The 302 is still the primary closed signal — `classify` inspects the redirect
+  Location before it ever reads a body — but this fixture backs the second rule,
+  for a caller that has already followed the redirect through. Both paths are
+  tested (`tests/test_classify.py`); `tests/test_fire.py` also drives it through
+  `fire.main()`.
+
+Not captured, because the state does not exist:
 
 - **already-responded** — "Limit to 1 response" does not block a direct POST.
   With it enabled and prior responses from the same account, the GET returns an
   ordinary form and the POST records a new row.
-- **closed** — a closed form answers 302 to `/closedform` before any body worth
-  keeping. Detection is the redirect target, not a page marker.
 
 ## Synthetic fixtures (f3, f4)
 
