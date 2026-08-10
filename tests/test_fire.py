@@ -265,10 +265,16 @@ class TestOpenInBrowser(unittest.TestCase):
             fire.open_in_browser("https://x", platform="linux")
         self.assertEqual(popen.call_args.args[0], ["xdg-open", "https://x"])
 
-    def test_windows_uses_start(self):
-        with m.patch("fastform.fire.subprocess.Popen") as popen:
+    def test_windows_uses_startfile(self):
+        with m.patch.object(fire.os, "startfile", create=True) as sf, \
+             m.patch("fastform.fire.subprocess.Popen") as popen:
             fire.open_in_browser("https://x", platform="win32")
-        self.assertEqual(popen.call_args.args[0][:3], ["cmd", "/c", "start"])
+        sf.assert_called_once_with("https://x")
+        popen.assert_not_called()   # Windows must not go through the shell
+
+    def test_windows_startfile_failure_is_swallowed(self):
+        with m.patch.object(fire.os, "startfile", create=True, side_effect=OSError("nope")):
+            fire.open_in_browser("https://x", platform="win32")  # must not raise
 
     def test_unknown_platform_opens_nothing(self):
         with m.patch("fastform.fire.subprocess.Popen") as popen:
