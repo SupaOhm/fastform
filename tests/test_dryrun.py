@@ -64,7 +64,8 @@ class TestRenderFromRealPipeline(unittest.TestCase):
         html = (FIXTURES / "f3-viewform.html").read_bytes()
         url = "https://docs.google.com/forms/d/e/TESTID/viewform"
         spec = parse.parse(html, url)
-        filled = match.fill(spec, match.load_bank())
+        bank = [{"match": ["What is your full name?"], "value": "Alice Example"}]
+        filled = match.fill(spec, bank)
         blob = compile_mod.build(spec, filled, "SID=super-secret-value")
         out = dryrun.render_request(blob)
         self.assertNotIn("super-secret-value", out)

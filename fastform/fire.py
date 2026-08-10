@@ -8,6 +8,7 @@ replaces this with measured retry discipline.
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import tomllib
@@ -62,12 +63,44 @@ def load_profile(path: Path | None = None) -> str | None:
     return value or None
 
 
-def open_in_browser(url: str) -> None:
-    """Start the browser fallback loading in parallel. Costs nothing if unused."""
+def _browser_argv(url: str, platform: str) -> list[str] | None:
+    """The launcher argv for opening `url` on this OS, or None if none is known.
+
+    Windows is not handled here — `open_in_browser` opens it via
+    `os.startfile` instead, since cmd.exe's argv form would parse `&` in the
+    URL's query string as a command separator.
+    """
+    if platform == "darwin":
+        return ["open", url]
+    if platform.startswith("linux"):
+        return ["xdg-open", url]
+    return None
+
+
+def open_in_browser(url: str, platform: str = sys.platform) -> None:
+    """Start the browser fallback loading in parallel. Costs nothing if unused,
+    and never raises — an unknown OS or a missing launcher just means no tab
+    opens (macOS behaviour is unchanged: `open`; Windows uses `os.startfile`,
+    not a shell, so `&` in the URL's query string is never parsed as a command
+    separator).
+
+    `platform` is bound to `sys.platform` at import time, not per-call — that's
+    intentional and benign, since the OS a process runs on is a build constant.
+    """
     try:
-        subprocess.Popen(
-            ["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+        if platform == "win32":
+            # os.startfile is the correct Windows API for opening a URL: no shell,
+            # so a query string containing & is not parsed as a command separator.
+            # It exists only on Windows, hence getattr — this module must stay
+            # importable on macOS/Linux.
+            startfile = getattr(os, "startfile", None)
+            if startfile is not None:
+                startfile(url)
+            return
+        argv = _browser_argv(url, platform)
+        if argv is None:
+            return
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 

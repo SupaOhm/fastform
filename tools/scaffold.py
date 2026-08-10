@@ -17,13 +17,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastform import cookies, match, parse, resolve  # noqa: E402
 from fastform.fire import ExitCode, load_profile  # noqa: E402
-from fastform.parse import BLOCKER_TYPES, CHOICE_TYPES, TYPE_SECTION  # noqa: E402
+from fastform.parse import (  # noqa: E402
+    BLOCKER_TYPES, CHOICE_TYPES,
+    TYPE_SHORT_ANSWER, TYPE_PARAGRAPH, TYPE_MULTIPLE_CHOICE, TYPE_DROPDOWN,
+    TYPE_CHECKBOXES, TYPE_LINEAR_SCALE, TYPE_GRID, TYPE_SECTION,
+    TYPE_DATE, TYPE_TIME, TYPE_FILE_UPLOAD,
+)
 from fastform.transport import WarmConnection  # noqa: E402
 
 TYPE_LABELS = {
-    0: "short text", 1: "paragraph", 2: "multiple choice", 3: "dropdown",
-    4: "checkboxes", 5: "linear scale", 7: "grid", 8: "section",
-    9: "date", 10: "time", 13: "file upload",
+    TYPE_SHORT_ANSWER: "short text", TYPE_PARAGRAPH: "paragraph",
+    TYPE_MULTIPLE_CHOICE: "multiple choice", TYPE_DROPDOWN: "dropdown",
+    TYPE_CHECKBOXES: "checkboxes", TYPE_LINEAR_SCALE: "linear scale",
+    TYPE_GRID: "grid", TYPE_SECTION: "section",
+    TYPE_DATE: "date", TYPE_TIME: "time", TYPE_FILE_UPLOAD: "file upload",
 }
 
 HEADER = (

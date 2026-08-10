@@ -72,6 +72,18 @@ class TestClassifyStructural(unittest.TestCase):
     def test_empty_body_is_unknown(self):
         self.assertEqual(classify(200, None, b""), Outcome.UNKNOWN)
 
+    def test_closedform_text_with_load_data_is_not_closed(self):
+        # A re-rendered form page can mention "closedform" (e.g. a footer link)
+        # while still carrying FB_PUBLIC_LOAD_DATA_ and a <form action>. The
+        # `LOAD_DATA not in body` guard (classify.py:74) must keep this from
+        # being misread as CLOSED — it is a live/rejected form.
+        body = (
+            b"<script>var FB_PUBLIC_LOAD_DATA_ = [];</script>"
+            b'<a href="/forms/d/e/X/closedform">closedform</a>'
+            b'<form action="https://docs.google.com/forms/d/e/X/formResponse">'
+        )
+        self.assertEqual(classify(200, None, body), Outcome.REJECTED)
+
 
 if __name__ == "__main__":
     unittest.main()

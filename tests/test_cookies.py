@@ -2,6 +2,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+import unittest.mock as m
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -374,6 +375,103 @@ class TestResolveAccounts(unittest.TestCase):
             cookies, "_live_config", side_effect=cookies.LiveUnsupported("x")
         ):
             self.assertEqual(cookies.resolve_accounts(), [])
+
+
+class TestCookieHeaderFromChrome(unittest.TestCase):
+    """Wrong-account canary: the assembled header must come from the requested
+    profile and no other. Real openssl round-trip (same dependency the existing
+    decrypt tests use), temp sqlite Cookies DBs, no real Chrome, no network."""
+
+    SECRET = "known-secret"
+    ITERS = 1  # single iteration for speed; must match what the test encrypts with
+
+    def _key(self):
+        return cookies.derive_key(self.SECRET, self.ITERS)
+
+    def _encrypt(self, plaintext: bytes) -> bytes:
+        proc = subprocess.run(
+            ["openssl", "enc", "-aes-128-cbc", "-K", self._key().hex(),
+             "-iv", (b" " * 16).hex()],
+            input=plaintext, capture_output=True, check=True,
+        )
+        return b"v10" + proc.stdout
+
+    def _write_profile(self, root, name, rows):
+        # rows: list of (cookie_name_str, plaintext_value_bytes)
+        prof = root / name
+        prof.mkdir()
+        con = sqlite3.connect(prof / "Cookies")
+        con.execute(
+            "CREATE TABLE cookies (host_key TEXT, name TEXT, encrypted_value BLOB)"
+        )
+        con.executemany(
+            "INSERT INTO cookies VALUES (?,?,?)",
+            [(".google.com", n, self._encrypt(v)) for n, v in rows],
+        )
+        con.commit()
+        con.close()
+
+    def test_header_comes_from_the_named_profile_not_another(self):
+        root = Path(tempfile.mkdtemp())
+        # Profile A has MORE cookies, so it sorts first — but we ask for B.
+        self._write_profile(root, "Profile A",
+                            [("SID", b"alice-value"), ("HSID", b"a1"), ("SSID", b"a2")])
+        self._write_profile(root, "Profile B",
+                            [("SID", b"bob-value"), ("HSID", b"b1")])
+        cfg = cookies.LiveConfig(chrome_root=root, iterations=self.ITERS,
+                                 secret_fn=lambda: self.SECRET)
+        header = cookies.cookie_header_from_chrome("Profile B", cfg)
+        self.assertIn("SID=bob-value", header)
+        self.assertNotIn("alice-value", header)
+
+
+class TestDecryptProfileJar(unittest.TestCase):
+    """Jar-assembly logic in isolation: decrypt_value is stubbed, so no openssl.
+    Proves first-wins dedup and the empty-jar guard deterministically."""
+
+    def test_first_value_wins_on_duplicate_name(self):
+        prof = cookies.ChromeProfile("Profile 1", Path("/unused"), 3)
+        rows = [("SID", b"blob1"), ("SID", b"blob2"), ("HSID", b"blobh")]
+        mapping = {b"blob1": "first", b"blob2": "second", b"blobh": "h"}
+        cfg = cookies.LiveConfig(Path("/x"), 1, lambda: "s")
+        with m.patch("fastform.cookies._read_cookies", return_value=rows), \
+             m.patch("fastform.cookies.decrypt_value",
+                     side_effect=lambda blob, key: mapping[blob]):
+            header = cookies._decrypt_profile(prof, cfg)
+        self.assertIn("SID=first", header)
+        self.assertNotIn("second", header)
+        self.assertIn("HSID=h", header)
+
+    def test_empty_jar_raises(self):
+        prof = cookies.ChromeProfile("Profile 1", Path("/unused"), 1)
+        cfg = cookies.LiveConfig(Path("/x"), 1, lambda: "s")
+        with m.patch("fastform.cookies._read_cookies", return_value=[("SID", b"junk")]), \
+             m.patch("fastform.cookies.decrypt_value", return_value=None):
+            with self.assertRaises(cookies.ChromeCookieError):
+                cookies._decrypt_profile(prof, cfg)
+
+
+class TestKeychainSecret(unittest.TestCase):
+    """Not part of H2's wrong-account risk (it fails loud/closed before any
+    decryption), but the audit asks for its failure path. Patch subprocess.run
+    — no real Keychain access."""
+
+    def test_nonzero_return_raises(self):
+        class P:
+            returncode = 1
+            stdout = ""
+            stderr = "user denied"
+        with m.patch("fastform.cookies.subprocess.run", return_value=P()):
+            with self.assertRaises(cookies.ChromeCookieError):
+                cookies.keychain_secret()
+
+    def test_success_returns_trimmed_secret(self):
+        class P:
+            returncode = 0
+            stdout = "the-secret\n"
+            stderr = ""
+        with m.patch("fastform.cookies.subprocess.run", return_value=P()):
+            self.assertEqual(cookies.keychain_secret(), "the-secret")
 
 
 if __name__ == "__main__":

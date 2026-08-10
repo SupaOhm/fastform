@@ -1,12 +1,25 @@
 import contextlib
 import io
+import sys
 import unittest
+import unittest.mock as m
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastform import race
 from fastform.classify import Outcome
 from fastform.fire import ExitCode
 from fastform.race import Action, Signal
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import FakeConnection, resp, LITERAL_BANK  # noqa: E402
+
+RFIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
+RURL = "https://docs.google.com/forms/d/e/TESTID/viewform"
+
+
+def _rf(name):
+    return (RFIXTURES / name).read_bytes()
 
 
 class TestParseTargetTime(unittest.TestCase):
@@ -166,17 +179,86 @@ class TestSendLeadCli(unittest.TestCase):
             race.main(["--help"])
         self.assertIn("--send-lead", buf.getvalue())
 
+    # A fixed midday "now". The CLI takes HH:MM:SS with no date and resolves it
+    # against today, so a now+1h target computed near 23:59 wraps past midnight
+    # and is rejected as "already past" — the test would then fail on the BAD TIME
+    # branch instead of reaching the send-lead check it exists to verify.
+    # Pinning FIXED_NOW near 23:59 makes this test fail again — that is the
+    # proof the patch really drives race.py's clock, not a regression.
+    FIXED_NOW = datetime(2026, 8, 9, 12, 0, 0)
+
+    class _FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return TestSendLeadCli.FIXED_NOW
+
     def test_send_lead_over_lead_exits_config(self):
-        # target far in the future so main returns at validation, no real wait.
-        future = (datetime.now() + timedelta(hours=1)).strftime("%H:%M:%S")
+        future = (self.FIXED_NOW + timedelta(hours=1)).strftime("%H:%M:%S")
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with m.patch.object(race, "datetime", self._FixedClock), \
+             contextlib.redirect_stdout(buf):
             code = race.main([
                 "-u", "https://docs.google.com/forms/d/e/ID/viewform",
                 "-t", future, "-p", "Profile 1", "-l", "30", "-s", "40",
             ])
         self.assertEqual(code, int(ExitCode.CONFIG))
         self.assertIn("send-lead", buf.getvalue())
+
+
+class TestAttempt(unittest.TestCase):
+    """race._attempt() is the deliberately multi-shot GET-then-maybe-POST cycle.
+    Every non-send branch must issue ZERO sends; the two send branches issue
+    exactly one. conn is a plain parameter, so no monkeypatch is needed for it —
+    only match.load_bank is patched (no config read)."""
+
+    def _attempt(self, fake, *, force=False):
+        with m.patch("fastform.match.load_bank", return_value=LITERAL_BANK):
+            return race._attempt(fake, "SID=test", RURL, force)
+
+    def test_get_oserror_is_not_open_no_send(self):
+        fake = FakeConnection(get=OSError("reset"))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_signed_out_is_auth_no_send(self):
+        fake = FakeConnection(get=resp(200, body=b'<div data-sign-in-to-continue="true"></div>'))
+        self.assertEqual(self._attempt(fake), (False, Signal.AUTH))
+        self.assertNotIn("send", fake.calls)
+
+    def test_not_parseable_is_not_open_no_send(self):
+        fake = FakeConnection(get=resp(200, body=b"<html>closed</html>"))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_blockers_are_blocked_no_send(self):
+        # force=True neutralizes the gaps arm (filled.gaps and not force),
+        # so BLOCKED can only come from filled.blockers.
+        fake = FakeConnection(get=resp(200, body=_rf("f4-viewform.html")))
+        self.assertEqual(self._attempt(fake, force=True), (False, Signal.BLOCKED))
+        self.assertNotIn("send", fake.calls)
+
+    def test_gaps_without_force_are_blocked_no_send(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")))
+        self.assertEqual(self._attempt(fake, force=False), (False, Signal.BLOCKED))
+        self.assertNotIn("send", fake.calls)
+
+    def test_missing_token_is_not_open_no_send(self):
+        body = b"<script>var FB_PUBLIC_LOAD_DATA_ = [null,[null,[]]];</script>"
+        fake = FakeConnection(get=resp(200, body=body))
+        self.assertEqual(self._attempt(fake), (False, Signal.NOT_OPEN))
+        self.assertNotIn("send", fake.calls)
+
+    def test_send_oserror_is_unknown_attempted_once(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")),
+                              send=OSError("timeout"))
+        self.assertEqual(self._attempt(fake, force=True), (True, Signal.UNKNOWN))
+        self.assertEqual(fake.calls.count("send"), 1)
+
+    def test_send_success_is_recorded_once(self):
+        fake = FakeConnection(get=resp(200, body=_rf("f3-viewform.html")),
+                              send=resp(200, body=_rf("resp-success.bin")))
+        self.assertEqual(self._attempt(fake, force=True), (True, Signal.RECORDED))
+        self.assertEqual(fake.calls.count("send"), 1)
 
 
 if __name__ == "__main__":
