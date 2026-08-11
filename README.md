@@ -97,7 +97,9 @@ python3 tools/auth-check.py
 ```
 
 `auth-check` confirms the pasted header authenticates and prints which account
-it resolves to. There is no auto-refresh yet — the stored header lasts **~20
+it resolves to. There is no auto-refresh, and none is planned — a spike against
+Google's RotateCookies endpoint returned only the `*SIDCC` cookies, never the
+`__Secure-1PSIDTS` token that actually expires. The stored header lasts **~20
 minutes** before Google rotates it stale, so re-paste it before each session.
 `config/cookies.txt` is gitignored and is full account access, not just
 Forms — never commit it or share it.
@@ -260,6 +262,24 @@ Built and tested end to end against a real form:
 - **`forms.gle` links** — resolved automatically across every entrypoint that takes a URL.
 - **`scaffold`** — generate `answers.toml` from the form (stub or interactive).
 
-Not yet built: the rest of Phase 5's long-running experiments — connection
-survival over hours (E9) and token/`fbzx` staleness when arming early (E6) —
-and the full daemon with clipboard intake and a persistent hold state (Phase 7).
+Not yet built: connection survival over hours (E9), the last of Phase 5's
+long-running experiments. It stays open because a long `race --lead` makes it
+answerable with shipped code.
+
+### Deliberately out of scope
+
+The **Phase 7 daemon** — clipboard/LAN intake, a persistent `ARMED_HOLDING`
+state, and a TUI — will not be built, and **E6** (token/`fbzx` staleness when
+arming early) closes with it, since it existed only to de-risk holding a
+compiled payload for hours.
+
+`race` already covers the scheduled fire, connection pre-warm, open-polling and
+bounded retry the daemon was going to provide, and `dryrun` surfaces unmatched
+required answers hours ahead in one command. What remains is a few seconds of
+URL-intake latency — not worth a long-running process, a 5 ms clipboard poll,
+and an HTTP listener on your LAN that can arm a tool which submits as you.
+
+If intake latency ever proves to be the real bottleneck at a live event, add a
+`--watch-clipboard` flag to `race` (~20 lines, replacing `-u`) rather than
+reopening the daemon. Full reasoning:
+`docs/superpowers/specs/2026-08-11-daemon-scope-closure-design.md`.
