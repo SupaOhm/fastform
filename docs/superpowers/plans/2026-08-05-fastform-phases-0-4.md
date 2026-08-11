@@ -1,5 +1,19 @@
 # FastForm Phases 0–4 Implementation Plan
 
+> **Update (2026-08-11):** This plan is **complete** — Phases 0–4 shipped, and
+> so did Phases 5–6 under later plans (`race`, `calibrate`, `probe`, `scaffold`,
+> `dryrun`). Do not re-execute it; `README.md` Status is the authoritative list
+> of what exists.
+>
+> Its "What this plan does not build" section has since gone stale: `forms.gle`
+> short-link resolution shipped in `resolve.py` and is applied by every
+> URL-taking entrypoint, `calibrate` and experiments E7–E8 are built, and `race`
+> supplies the Phase 6 retry discipline once earmarked for `strategy.py`.
+> **Phase 7 (the daemon — `intake.py`, `tui.py`, `daemon.py`, `ARMED_HOLDING`)
+> will not be built**, and experiment **E6** closes with it — see
+> `docs/superpowers/specs/2026-08-11-daemon-scope-closure-design.md`. Still
+> genuinely open: E9 (connection survival over hours) and Phase 8 rehearsals.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Build a hand-run tool that takes a Google Form URL, parses its structure, fills it from a prepared answer bank, submits it in a single authenticated POST, and reports what happened.
