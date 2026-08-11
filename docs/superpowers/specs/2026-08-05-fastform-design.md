@@ -1,7 +1,15 @@
 # FastForm — Google Form speed-submission system
 
 **Date:** 2026-08-05
-**Status:** Approved design, not yet implemented
+**Status:** Phases 0–6 implemented; Phase 7 closed. See the banner below.
+
+> **Update (2026-08-11):** Phases 0–6 shipped — `README.md` Status is the
+> authoritative list of what exists. **Phase 7 (the daemon — intake channels,
+> `ARMED_HOLDING`, the TUI) will not be built**, and experiment **E6**
+> (token/`fbzx` staleness when arming early) closes with it. The sections below
+> that describe them are kept as the original design record, not as planned
+> work. Decision and rationale:
+> `docs/superpowers/specs/2026-08-11-daemon-scope-closure-design.md`.
 
 ## Problem
 

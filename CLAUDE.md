@@ -68,9 +68,13 @@ Runnable entrypoints: `fastform/fire.py` (primary, single-shot submit) and
 **Read these before non-trivial changes** — they carry the reasoning and the
 measured evidence behind decisions that otherwise look arbitrary. Built and
 tested: the pipeline below + `fire` (Phases 0–4), plus `race` (scheduled
-multi-attempt), `dryrun`, `calibrate`, `probe`, and `scaffold`. Unbuilt: the
-clipboard/hold daemon (`intake.py`/`tui.py`/`daemon.py`) and cookie
-auto-refresh. See `README.md` Status for the current, authoritative list.
+multi-attempt), `dryrun`, `calibrate`, `probe`, and `scaffold`. Out of scope by
+decision: the clipboard/hold daemon (`intake.py`/`tui.py`/`daemon.py`) and
+experiment E6 — see
+`docs/superpowers/specs/2026-08-11-daemon-scope-closure-design.md`. Cookie
+auto-refresh is a measured no-go: RotateCookies returns only the `*SIDCC`
+cookies, never the expiring `__Secure-1PSIDTS`. See `README.md` Status for the
+current, authoritative list.
 
 ## Architecture: a pure pipeline behind two orchestrators
 
