@@ -226,15 +226,19 @@ class TestDecryptDomainHashPrefix(unittest.TestCase):
 
 
 class TestLiveConfig(unittest.TestCase):
+    # Compare .parts, not a substring of str(): these call _live_config with an
+    # explicit platform, so the check runs on every OS in CI, and pathlib joins
+    # with the *host* separator — "Google/Chrome" is absent from a WindowsPath.
+
     def test_macos_config(self):
         cfg = cookies._live_config("darwin")
         self.assertEqual(cfg.iterations, 1003)
-        self.assertIn("Google/Chrome", str(cfg.chrome_root))
+        self.assertEqual(cfg.chrome_root.parts[-2:], ("Google", "Chrome"))
 
     def test_linux_config(self):
         cfg = cookies._live_config("linux")
         self.assertEqual(cfg.iterations, 1)
-        self.assertIn(".config/google-chrome", str(cfg.chrome_root))
+        self.assertEqual(cfg.chrome_root.parts[-2:], (".config", "google-chrome"))
 
     def test_windows_live_unsupported(self):
         with self.assertRaises(cookies.LiveUnsupported):
