@@ -1,7 +1,20 @@
 # fastform
 
-Submits a Google Form fast, by POSTing directly to `formResponse` instead of
-driving a browser. A rendered fill takes 2–5s; the direct POST is ~300ms.
+<p align="center">
+  <a href="https://github.com/SupaOhm/fastform/actions/workflows/tests.yml"><img alt="tests" src="https://img.shields.io/github/actions/workflow/status/SupaOhm/fastform/tests.yml?branch=main&style=flat-square&label=tests&labelColor=1c1c1c"></a>
+  <img alt="submit time" src="https://img.shields.io/badge/submit-~300ms-00b894?style=flat-square&labelColor=1c1c1c">
+  <img alt="dependencies" src="https://img.shields.io/badge/dependencies-0-00b894?style=flat-square&labelColor=1c1c1c">
+  <img alt="python" src="https://img.shields.io/badge/python-3.11%2B-3776ab?style=flat-square&labelColor=1c1c1c">
+  <img alt="platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-6c5ce7?style=flat-square&labelColor=1c1c1c">
+  <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square&labelColor=1c1c1c"></a>
+</p>
+
+> **A browser spends 2–5s rendering a form to submit it. The form only needs one
+> HTTP request.** fastform sends that request — about **300ms**, start to
+> recorded — and reads the reply to prove the row actually landed.
+
+Submits a Google Form by POSTing directly to `formResponse` — no browser, no
+page render, no automation driver.
 
 Stdlib only, Python 3.11+ (developed on 3.14). Live cookie reads on macOS/Linux;
 stored (paste-once) auth works on any OS, including Windows.
@@ -283,3 +296,7 @@ If intake latency ever proves to be the real bottleneck at a live event, add a
 `--watch-clipboard` flag to `race` (~20 lines, replacing `-u`) rather than
 reopening the daemon. Full reasoning:
 `docs/superpowers/specs/2026-08-11-daemon-scope-closure-design.md`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
